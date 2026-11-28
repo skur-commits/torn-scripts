@@ -202,7 +202,7 @@
     const target = Math.min(Math.floor(HMAX / 2), base + items + JP.h + conE * (hasGamer() ? 40 : 20));
     const steps = [];
     steps.push({ id: 'xan', nm: 'Xanax', of: cfg.xan, btn: '💊 USE XANAX', item: 'Xanax' });
-    if (JP.used.length) steps.push({ id: 'perk', nm: `Job special: ${JP.used.join(' + ')}`, sub: `${J && J.phase !== 'idle' && J.jp != null ? J.jp : cfg.jp} JP → +${fmt(JP.h)} happy`, of: 1, btn: '→ Job specials', nav: 'job' });
+    if (JP.used.length) steps.push({ id: 'perk', nm: `Job special: ${JP.used.join(' + ')}`, sub: `${J && J.phase !== 'idle' && J.jp != null ? J.jp : cfg.jp} JP → +${fmt(JP.h)} happy`, of: 1, btn: '⭐ USE JOB POINTS', act: 'perk' });
     if (t === 'edvd') { if (nD) steps.push({ id: 'dvd', nm: `Erotic DVD (+${fmt(dvdH())})`, of: nD, btn: '📀 USE eDVD', item: 'Erotic DVD' }); }
     else {
       if (nC) steps.push({ id: 'candy', nm: `${CN()} (+${candyH()})`, of: nC,  btn: '🍬 EAT CANDY', item: CN() });
@@ -383,10 +383,11 @@
     saveJ(); render();
   }
   function go(where) { location.href = URLS[where]; }
-  function doStep(id) {
+  async function doStep(id) {
     const P = plan(), st = P.steps.find(x => x.id === id); if (!st) return;
-    const why = lockReason(st); if (why) return say(why, true);
+    if (lockReason(st)) { say('Checking Torn …'); await refresh(false); const why = lockReason(st); if (why) return say(why, true); }   // 0.1.10: a lock from old data is read again before it stops you
     if (st.act === 'refill') return useRefill();
+    if (st.act === 'perk') return useJobPoints();
     if (st.nav) {
       if (st.nav === 'gym') { ui.min = true; saveUi(); }
       if (st.nav === 'gym' && onGym()) { render(); return say('Train with Torn\'s buttons – Jumpy follows your energy.'); }
@@ -446,6 +447,51 @@
     render();
   }
   let nowId = '', nowSince = 0;
+  // 0.1.10: job special in one click – the same two requests Torn's job page sends (choose special → exchange points)
+  async function specialIds() {
+    const c = load('specIds', null); if (c && c.co === cfg.co && Date.now() - c.t < 7 * 864e5) return c.m;
+    const html = await (await fetch('https://www.torn.com/companies.php', { credentials: 'same-origin' })).text();
+    const doc = new DOMParser().parseFromString(html, 'text/html'), f = [...doc.querySelectorAll('form')].find(x => /specialuse/.test(x.getAttribute('action') || '')), m = {};
+    if (f) for (const li of f.querySelectorAll('li.special')) { const r = li.querySelector('input[type=radio]'), t = li.querySelector('.title'); if (r && t) m[t.textContent.trim()] = { ID: r.value, sid: r.getAttribute('specialid') }; }
+    if (Object.keys(m).length) save('specIds', { co: cfg.co, t: Date.now(), m });
+    return m;
+  }
+  const tornPost = async (url, data) => (await fetch(`https://www.torn.com/${url}${url.includes('?') ? '&' : '?'}rfcv=${rfc()}`, { method: 'POST', body: new URLSearchParams(data), credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text();
+  const plain = t => String(t || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  async function useJobPoints() {
+    if (using) return;
+    using = true; say('Using job points …');
+    let msgs = [], fail = '';
+    try {
+      const ids = await specialIds(); let jp = J.jp != null ? J.jp : cfg.jp;
+      for (const x of specials().filter(x => cfg.spec === 'auto' || x.n === cfg.spec)) {
+        const k = Math.floor(jp / x.c); if (!k) continue;
+        const id = ids[x.n]; if (!id) { fail = `could not find «${x.n}» on your job page`; break; }
+        const t1 = await tornPost('companies.php?step=specialuse', { ID: id.ID, specialid: id.sid }); let a; try { a = JSON.parse(t1); } catch (e) { a = null; }
+        if (!a || !a.action) { fail = plain(a ? a.msg : t1).slice(0, 140) || 'Torn did not answer as expected'; break; }
+        const t2 = await tornPost(a.action, { ID: a.ID || id.ID, specialid: a.specialid || id.sid, amount: String(k * x.c) }); let b; try { b = JSON.parse(t2); } catch (e) { b = { msg: t2 }; }
+        const txt = plain(b.msg || b.text || t2); if (b.error || /not enough|can't|cannot|error|invalid/i.test(txt)) { fail = txt.slice(0, 140) || 'Torn said no'; break; }
+        msgs.push(txt.slice(0, 140) || `${k}× ${x.n} used`); jp -= k * x.c;
+      }
+    } catch (e) { fail = 'could not reach Torn'; }
+    using = false;
+    if (fail) { say(`Job points: ${fail}. You can use them on Torn's job page (→ Job tab).`, true); return render(); }
+    J.ok = J.ok || {}; J.ok.perk = true; J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active';
+    saveJ(); say(msgs.join(' · ') || 'Job points used.');
+    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1200);
+    render();
+  }
+  let armId = '', armT = 0;
+  // mark every step before this one as done (skip ahead, ✓)
+  function closeBefore(id) {
+    J.ok = J.ok || {};
+    if (id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active'; }
+    const P = plan(); for (const st of P.steps) { if (st.id === id) break; J.ok[st.id] = true; }
+    const order = P.steps.map(x => x.id), ci = order.indexOf('candy'), di = order.indexOf('dvd'), ii = order.indexOf(id);
+    if (ci >= 0 && ii > ci && J.nC == null) J.nC = (J.used && J.used.candy) || 0;
+    if (di >= 0 && ii > di && J.nD == null) J.nD = (J.used && J.used.dvd) || 0;
+    saveJ();
+  }
   function markDone(id) {
     if (id !== nowId || Date.now() - nowSince < 1500) { render(); return say('The green step just changed – press ✓ again if you meant it.', true); }
     if (id === 'ecs' && !confirm('Mark Ecstasy as taken without using it from Jumpy?')) return;
@@ -628,7 +674,7 @@
       else cnt = dn ? 'done' : '';
       return `<div class="step ${dn ? 'done' : ''} ${now ? 'now' : ''} ${idle ? 'pre' : ''}"><span class="no">${dn ? '✓' : i + 1}</span>
         <div><div class="nm">${esc(st.nm)}</div><div class="cnt">${st.sub && !dn ? st.sub : cnt}</div></div>
-        <div class="btns"><button class="act ${cls}" data-a="step" data-id="${st.id}" ${dn || later || why ? 'aria-disabled="true"' : ''}>${atT ? '✔ AT TARGET' : st.btn}</button>${now ? `<button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done">✓</button>` : ''}</div>
+        <div class="btns"><button class="act ${cls}" data-a="step" data-id="${st.id}" ${later && !dn && !idle ? 'data-later="1"' : ''} ${dn || later || why ? 'aria-disabled="true"' : ''}>${atT ? '✔ AT TARGET' : st.btn}</button>${now ? `<button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done">✓</button>` : ''}</div>
         ${why && now ? `<div class="why">${why}</div>` : ''}${tw ? `<div class="why">⚠ Only ${mmss(tw.left)} to the tick, but this part takes about ${mmss(tw.need)} up to Ecstasy. Happy above max is lost at the tick – wait and start right after it.</div>` : ''}</div>`;
     }).join('')}</div>`;
     h += `<div class="foot">${running ? '<button data-a="cancel">✕ Stop jump</button>' : ''}<div class="stock"><span class="k">Needed for this jump:</span>${D && D.inv ? needs(P).filter(([, n]) => n > 0).map(([k, n, x]) => `<span class="${x >= n ? 'y' : 'x'}" title="You have ${fmt(x)}">${x >= n ? '✓' : '✗'} ${n} ${esc(k)}${x < n ? ` (have ${fmt(x)})` : ''}</span>`).join('') : '<span class="hint">add your API key to check your inventory</span>'}</div>
@@ -685,7 +731,14 @@
       case 'jump': if (J.phase === 'stacking' || J.phase === 'active') return say('A jump is running – finish or stop it first.', true); cfg.jump = el.dataset.j; saveCfg(); missWarned = false; if (J.phase === 'done') J = { phase: 'idle' }; return render();
       case 'start': return el.classList.contains('lock') && !missWarned ? say(key ? `Not ready – ${waitFor().why} cooldown ${hm(waitFor().s)} left.` : 'Add your API key first (⚙️ Settings).', true) : startJump();
       case 'nomiss': missWarned = false; return render();
-      case 'step': if (el.getAttribute('aria-disabled')) return say(el.classList.contains('fin') ? 'That step is done.' : 'Finish the green step first.', true); return doStep(id);
+      case 'step': {
+        if (el.classList.contains('fin')) return say('That step is done.', true);
+        if (el.dataset.later) {                     // 0.1.10: a later step is never locked – the second press skips ahead
+          if (armId !== id || Date.now() - armT > 5000) { armId = id; armT = Date.now(); return say('The steps above are not done yet – press again to skip to this one.', true); }
+          armId = ''; closeBefore(id);
+        }
+        return doStep(id);
+      }
       case 'done': return markDone(id);
       case 'close': return closeJump();
       case 'cancel': return cancelJump();
