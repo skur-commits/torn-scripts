@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.9
+// @version      0.1.10
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.9';
+  const VERSION = '0.1.10';
 
   /* =====================================================================
    *  STORAGE
@@ -42,7 +42,7 @@
   let D = load('data', null);
   let J = load('jump', { phase: 'idle' });
   let ui = load('ui', { open: false, min: false });
-  const saveJ = () => save('jump', J), saveUi = () => save('ui', ui);
+  const saveJ = () => { J.ts = Date.now(); save('jump', J); }, saveUi = () => save('ui', ui);
   let setOpen = false, tosOpen = false, missWarned = false, msg = '', msgErr = false, busy = false;
 
   /* =====================================================================
@@ -129,7 +129,7 @@
       if (D.jpApi != null && cfg.jp !== D.jpApi) { cfg.jp = D.jpApi; saveCfg(); }
       if (withInv || !D.invT || Date.now() - D.invT > 10 * 60000) await fetchInv();
       save('data', D);
-      track(); lateStats();
+      syncJ(); track(); lateStats();
       msgErr && /API|key/i.test(msg) && (msg = '');
     } catch (e) { say('API: ' + e.message, true); }
     busy = false;
@@ -191,7 +191,8 @@
   const fitN = per => { const b = boosterBase(), step = per * boostF(); return b > 86400 ? 0 : Math.floor((86400 - b) / step) + 1; };
   function plan() {
     const t = cfg.jump, emax = D ? D.emax : 150, base = D && D.hmax ? D.hmax : 0;
-    const stackE = Math.min(CAP, Math.max(E(), cfg.xan * 250 + emax));
+    const runX = J && J.phase !== 'idle' && J.phase !== 'done' && J.ok && J.ok.xan && J.eTop;
+    const stackE = runX ? Math.min(CAP, J.eTop) : Math.min(CAP, Math.max(E(), cfg.xan * 250 + emax));   // 0.1.10: after the Xanax step, plan with the energy you really have
     const totalE = stackE + (cfg.refill ? emax : 0);
     const conE = t === 'console' ? Math.round(totalE * (hasGamer() ? 0.41 : 0.30) / 5) * 5 : 0;   // best share (Vladar's gym formula)
     const JP = jobPlan();
@@ -210,7 +211,7 @@
     if (t === 'console') steps.push({ id: 'con', nm: 'Game Console – Hardcore (5E)', of: Math.round(conE / 5), btn: '🎮 USE CONSOLE', item: 'Game Console', approx: true });
     steps.push({ id: 'ecs', nm: 'Ecstasy', of: 1, btn: '💊 TAKE ECSTASY', item: 'Ecstasy' });
     steps.push({ id: 'gym', nm: 'Gym – train all', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' });
-    if (cfg.refill) { steps.push({ id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' }); steps.push({ id: 'gym2', nm: 'Gym – train refill', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' }); }
+    if (cfg.refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push({ id: 'gym2', nm: 'Gym – train refill', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' }); }
     return { t, steps, target, totalE, conE, stackE, base, nC, nD };
   }
   // Vladar's gym formula (Torn Wiki), calibrated ×1.045
@@ -229,10 +230,14 @@
    *  PROGRESS – read from the API (energy, happy, cooldowns, points) + your ✓ clicks
    * ===================================================================*/
   const used = id => (J.used && J.used[id]) || 0;
+  // 0.1.10: another Torn tab in this browser may have moved the jump on – take the newest copy
+  function syncJ() { const s = load('jump', null); if (s && (s.ts || 0) > (J.ts || 0)) J = s; }
   function track() {
     if (!D || J.phase === 'idle' || J.phase === 'done') return;
     const P = plan(), s0 = J.start || {}, f = boostF();
     J.used = J.used || {}; J.ok = J.ok || {};
+    if (J.phase === 'stacking' && D.jpApi != null) J.jp = D.jpApi;          // 0.1.10: job points are locked when the jump really starts, not at Start
+    if (!J.ok.ecs) J.eTop = Math.max(J.eTop || 0, D.e);                       // highest energy before Ecstasy = your stack
     // Xanax: done when one more would push energy over 1,000 – or as soon as a later step has started
     if (D.e > CAP - 250) J.ok.xan = true;
     // 0.1.8: Torn's counters since Start – also counts items used outside Jumpy (Items page, TornPDA, another browser)
@@ -240,10 +245,9 @@
     J.loc = J.loc || {};
     if (d('xan') != null) J.used.xan = Math.max(J.loc.xan || 0, d('xan'));
     const stx = P.steps.find(x => x.id === 'xan');
-    if (stx && J.phase === 'stacking' && D.e > (D.emax || 150)) J.used.xan = Math.max(J.used.xan || 0, Math.min(stx.of, Math.floor(D.e / 250)));   // the stack shows how many are in
+    if (stx && J.eTop > (D.emax || 150)) J.used.xan = Math.max(J.used.xan || 0, Math.min(stx.of, Math.floor(J.eTop / 250)));   // the stack shows how many are in
     if (stx && used('xan') >= stx.of) J.ok.xan = true;
     if (d('ecs') >= 1 && !J.ok.ecs) { J.ok.ecs = true; if (!J.ecsHappy) J.ecsHappy = D.happy; }
-    if (d('ref') >= 1 && J.ok.ecs) J.ok.ref = true;
     // candy / eDVD: counted from the booster cooldown they add (30 min per candy, 6 h per eDVD, scaled by your job)
     const dB = Math.max(0, D.booster - Math.max(0, (s0.booster || 0) - Math.floor((D.t - J.t0) / 1000)));
     J.loc = J.loc || {};
@@ -254,13 +258,20 @@
       if (cfg.fin) J.used.fdvd = Math.max(J.loc.fdvd || 0, c > st.of ? Math.round((dB - st.of * 1800 * f) / (21600 * f)) : 0);
     }
     if (J.used.candy || J.used.dvd) { J.ok.xan = true; J.ok.perk = true; if (J.phase === 'stacking') J.phase = 'active'; }
-    // Ecstasy: happy roughly doubles
-    if (!J.ok.ecs && J.preEcs && D.happy >= J.preEcs * 1.7) { J.ok.ecs = true; J.ecsHappy = D.happy; }
-    if (!J.ok.ecs) J.preEcs = D.happy;
+    // Ecstasy (0.1.10): a NEW drug cooldown after the Xanax step AND happy about doubled. Happy alone is not enough –
+    // candy + console can triple it between two reads (that wrongly closed the console step on 28.11).
+    if (!J.ok.ecs && J.ok.xan && J.drugFree && D.drug > 0 && J.preEcs && D.happy >= J.preEcs * 1.6) { J.ok.ecs = true; J.ecsHappy = D.happy; }
+    if (!J.ok.ecs) { if (J.ok.xan && !(D.drug > 0)) J.drugFree = true; J.preEcs = D.happy; J.ePre = D.e; J.ptsPre = D.points; }
+    else if (J.eEcs == null) J.eEcs = J.ePre != null ? J.ePre : D.e;
     if (J.ok.ecs) { for (const x of P.steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; } if (J.nC == null) J.nC = J.used.candy || 0; }   // Ecstasy taken = everything before it is over
     if (J.ok.ecs && !J.ecsHappy && J.preEcs && D.happy >= J.preEcs * 1.5) J.ecsHappy = D.happy;
     if (J.ok.ecs && D.e < 10) J.ok.gym = true;
-    if (J.ok.gym && !J.ok.ref && (D.points <= (J.ptsGym ?? D.points) - 30 || D.e >= (D.emax || 150) - 5)) J.ok.ref = true;
+    // refill (0.1.10): Torn's refill counter, 30 points gone, or energy jumping up far faster than it regenerates – also when you refill on Torn's page
+    if (J.ok.ecs && !J.ok.ref) {
+      if (J.eMin == null || D.e < J.eMin) J.eMin = D.e;
+      const pts0 = J.ptsGym ?? J.ptsPre;
+      if (d('ref') >= 1 || (pts0 != null && D.points <= pts0 - 30) || D.e >= J.eMin + 100) { J.ok.ref = true; J.ok.gym = true; }
+    }
     if (J.ok.gym && J.ptsGym == null) J.ptsGym = D.points;
     if (J.ok.ref && D.e < 10 && J.refE) J.ok.gym2 = true;
     if (J.ok.ref && D.e >= 10) J.refE = true;
@@ -271,15 +282,28 @@
   // what the jump used – for the summary (Xanax stacked before the jump is counted from the start energy)
   function usage() {
     const P = plan(), u = [], L = J.loc || {}, U = J.used || {}, s0 = J.start || {};
-    const xan = L.xan || (s0.e > CAP - 250 ? Math.max(0, Math.round((s0.e - ((D && D.emax) || 150)) / 250)) : 0);
-    if (xan) u.push({ label: L.xan ? 'Xanax' : 'Xanax (stacked before)', n: xan, item: 'Xanax' });
+    const xan = Math.max(L.xan || 0, U.xan || 0, Math.floor((J.eTop || s0.e || 0) / 250));   // 0.1.10: every Xanax in the stack (also those taken before Start)
+    if (xan) u.push({ label: 'Xanax', n: xan, item: 'Xanax' });
     if (U.candy) u.push({ label: CN(), n: U.candy, item: CN() });
     const dv = (U.dvd || 0) + (U.fdvd || 0); if (dv) u.push({ label: 'Erotic DVD', n: dv, item: 'Erotic DVD' });
-    if (L.con) u.push({ label: `console Hardcore (${fmt(L.con * 5)}E)`, n: L.con, item: '' });
+    const con = conUsed(); if (con) u.push({ label: `console Hardcore (${fmt(con * 5)}E)`, n: con, item: '' });
     if (J.ok && J.ok.ecs) u.push({ label: 'Ecstasy', n: 1, item: 'Ecstasy' });
     if (J.ok && J.ok.ref) u.push({ label: 'points (refill)', n: 30, item: 'points' });
-    const jpUsed = jobPlan().used.length ? J.jp : 0; if (jpUsed) u.push({ label: 'job points', n: jpUsed, item: '' });
+    const jpUsed = jpSpent().n; if (jpUsed) u.push({ label: 'job points', n: jpUsed, item: '' });
     return u;
+  }
+  // job points really spent in this jump (Torn's count at the start of the jump minus now); happy from them
+  function jpSpent() { const JP = jobPlan(); if (!(J.jp > 0)) return { n: 0, h: 0 }; const n = D && D.jpApi != null ? Math.max(0, Math.min(J.jp, J.jp - D.jpApi)) : (JP.used.length ? J.jp : 0); return { n, h: Math.round(JP.h * n / J.jp) }; }
+  // console uses = energy that went into the console (stack → energy just before Ecstasy); Jumpy's own clicks as a floor
+  function conUsed() {
+    const L = J.loc || {}, e1 = J.eEcs != null ? J.eEcs : (J.ok && J.ok.ecs ? null : E());
+    const byE = J.eTop && e1 != null ? Math.max(0, Math.round((J.eTop - e1) / 5)) : 0;
+    if (J.ok && J.ok.ecs && !J.eEcsExact && J.ecsHappy && J.start && J.start.happy != null && J.jump === 'console') {
+      // Ecstasy read by the API (not taken in Jumpy): count from happy – Ecstasy doubled it, candy and job points are known
+      const base = J.start.happy + (J.used.candy || 0) * candyH() + jpSpent().h, byH = Math.round((J.ecsHappy / 2 - base) / (hasGamer() ? 200 : 100));
+      if (byH > 0) return Math.max(L.con || 0, byH);
+    }
+    return Math.max(L.con || 0, byE);
   }
   // market prices for the summary – Torn API: torn/{ids}/items (market value) + points market
   async function jumpPrices() {
@@ -304,6 +328,7 @@
     if (['candy', 'dvd'].includes(st.id) && !used(st.id) && cdNow('booster') > 0) return `Booster cooldown ${hm(cdNow('booster'))} – ${st.id === 'dvd' ? 'eDVD' : 'candy'} unlocks at 0 (full ${st.of})`;
     if (['candy', 'dvd', 'fdvd'].includes(st.id) && cdNow('booster') > 86400) return 'Booster cooldown over 24h – wait';
     if (st.id === 'ref' && D && D.points < 30) return 'Not enough points (30)';
+    if (st.id === 'ref' && D && D.e >= (D.emax || 150) - 5) return 'Energy is full – train it first, then refill';
     return '';
   }
   const SECS = { perk: 30, candy: 2, fdvd: 3, dvd: 3, con: 3, ecs: 10 };
@@ -345,7 +370,7 @@
     const w = waitFor(); if (w.s && !stacked) return say(`Not ready – ${w.why} cooldown ${hm(w.s)} left.`, true);
     if (missing(plan()).length && !missWarned) { missWarned = true; return render(); }
     missWarned = false;
-    J = { phase: 'stacking', t0: Date.now(), jump: cfg.jump, jp: cfg.jp, used: {}, ok: {}, start: { e: D.e, happy: D.happy, booster: cdNow('booster'), drug: cdNow('drug'), stats: Object.assign({}, D.stats), points: D.points, ps: Object.assign({}, D.ps || {}) } };
+    J = { phase: 'stacking', t0: Date.now(), jump: cfg.jump, jp: cfg.jp, used: {}, ok: {}, eTop: D.e, start: { e: D.e, happy: D.happy, booster: cdNow('booster'), drug: cdNow('drug'), stats: Object.assign({}, D.stats), points: D.points, ps: Object.assign({}, D.ps || {}) } };
     // a jump already going: count the Xanax in the stack (and candy already eaten) as done
     const xanIn = stacked ? Math.min(cfg.xan, Math.floor(D.e / 250)) : 0;
     if (xanIn && J.start.ps.xan != null) J.start.ps.xan -= xanIn;
@@ -361,6 +386,7 @@
   function doStep(id) {
     const P = plan(), st = P.steps.find(x => x.id === id); if (!st) return;
     const why = lockReason(st); if (why) return say(why, true);
+    if (st.act === 'refill') return useRefill();
     if (st.nav) {
       if (st.nav === 'gym') { ui.min = true; saveUi(); }
       if (st.nav === 'gym' && onGym()) { render(); return say('Train with Torn\'s buttons – Jumpy follows your energy.'); }
@@ -395,12 +421,28 @@
     const now = text.match(/You now have ([\d,]+)\s*\/\s*[\d,]+ happiness/i), gain = text.match(/You gain ([\d,]+) happiness/i), num = v => +String(v).replace(/,/g, '');
     const before = D ? D.happy : 0;
     if (D) { if (now) D.happy = num(now[1]); else if (gain) D.happy += num(gain[1]); }
-    if (st.id === 'ecs') { J.preEcs = before; J.ok.ecs = true; J.ecsHappy = (now || gain) && D ? D.happy : 0; }
-    if (st.id === 'xan' && D) D.e = Math.min(CAP, D.e + 250);
+    if (st.id === 'ecs') { J.preEcs = before; J.ok.ecs = true; J.ecsHappy = (now || gain) && D ? D.happy : 0; if (D) { J.eEcs = D.e; J.eEcsExact = true; } }
+    if (st.id === 'xan' && D) { D.e = Math.min(CAP, D.e + 250); J.eTop = Math.max(J.eTop || 0, D.e); }
     if (st.id === 'con' && D) D.e = Math.max(0, D.e - 5);
     if (D) save('data', D);
     saveJ(); say(text || `${st.item} used.`);
     clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), st.id === 'candy' || st.id === 'con' ? 4000 : 1200);   // read energy/happy/cooldowns after a short pause
+    render();
+  }
+  // 0.1.10: one click = the same request Torn's Points page sends for «Refill Energy Bar» (30 points)
+  async function useRefill() {
+    if (using) return;
+    using = true; say('Refilling energy (30 points) …');
+    let r, txt = '';
+    try { const fd = new FormData(); fd.append('key', 'refillEnergy'); txt = await (await fetch(`https://www.torn.com/page.php?sid=pointsBuildingExchange&rfcv=${rfc()}`, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text(); r = JSON.parse(txt); }
+    catch (e) { r = null; }
+    using = false;
+    const err = r && String(r.error || r.msg || r.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!r || !r.success) { J.refFail = true; saveJ(); render(); return say(`Refill did not go through${err ? ': ' + err : ''}. Use Torn's Points page – the button now opens it.`, true); }
+    J.ok = J.ok || {}; J.loc = J.loc || {}; J.ok.gym = true; J.ok.ref = true; J.loc.ref = 1;
+    if (D) { D.e = Math.max(D.e, D.emax || 150); if (r.points != null) D.points = +r.points; save('data', D); }
+    saveJ(); say('Energy refilled – train the rest in the gym.');
+    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1500);
     render();
   }
   let nowId = '', nowSince = 0;
@@ -543,8 +585,8 @@
     if (P.t === 'console' && !hasGamer()) h += `<div class="warnbox">⚠ <b>No Gamer perk.</b> Without a 5★ Toy Shop or Game Shop job the console gives only about half the happy. The plan puts ~30 % of your energy on the console instead of 41 %. <button data-a="set">⚙️ Job in Settings</button></div>`;
     const pct = D ? Math.min(100, J.ok && J.ok.ecs ? 100 : D.happy / Math.max(1, P.target) * 100) : 0, hot = D && D.happy > (D.hmax || 0) && toTick() < 180;
     const tl = (lab, s) => `<div class="tl"><span>${lab}</span><b style="color:${s ? '#e06666' : '#93c47d'}">${s ? hm(s) : 'ready'}</b></div>`;
-    const boostLeft = !(J.used && (J.used.candy || J.used.dvd)) && cfg.jump !== 'none' ? cdNow('booster') : 0;
-    const timeline = tl('💊 Xanax', cdNow('drug')) + tl(cfg.jump === 'edvd' ? '📀 eDVD' : '🍬 Candy', boostLeft);
+    const eaten = running && J.used && (J.used.candy || J.used.dvd);     // 0.1.10: after the jump the candy time is the booster cooldown again
+    const timeline = tl('💊 Xanax', cdNow('drug')) + (eaten ? `<div class="tl"><span>${cfg.jump === 'edvd' ? '📀 eDVD' : '🍬 Candy'}</span><b style="color:#93c47d">eaten ✓</b></div>` : tl(cfg.jump === 'edvd' ? '📀 eDVD' : '🍬 Candy', cdNow('booster')));
     const nj = running ? `<div class="n" style="color:#f1c232;font-size:13px">In progress</div>${timeline}`
       : `${timeline}<div class="hint" style="font-size:10px">${!key ? '' : W.s ? 'Start when Xanax is ready' : 'Start now – stack Xanax'}</div>`;
     const EG = expGains(P), AB = { strength: 'STR', defense: 'DEF', speed: 'SPD', dexterity: 'DEX' };
@@ -571,7 +613,7 @@
           for (const x of u) { const p = x.item === 'points' ? pr.points : pr[x.item]; if (p) cost += p * x.n * (x.item === 'points' ? 1 : 1); else if (x.item) known = false; }
           return `<dt>Used</dt><dd>${u.map(x => `${fmt(x.n)} ${esc(x.label)}`).join(' · ') || '–'}</dd>
           <dt>Cost</dt><dd>${cost ? `≈ $${fmt(cost)}${total > 0 ? ` · $${fmt(cost / total)} per stat` : ''}${known ? '' : ' (some prices missing)'}` : (J.prices ? '–' : 'reading prices …')}</dd>`; })()}
-        <dt>Next jump</dt><dd>${W.s ? `in ${hm(W.s)} (${W.why} cooldown)` : 'ready now'}</dd></dl>
+        <dt>Next jump</dt><dd>Xanax ${W.s ? `in ${hm(W.s)}` : 'ready'} · ${cfg.jump === 'edvd' ? 'eDVD' : 'candy'} ${cdNow('booster') ? `in ${hm(cdNow('booster'))}` : 'ready'}</dd></dl>
         <button class="act go" data-a="close" style="margin-top:7px">✓ Close – back to waiting</button></div>`;
     }
     h += `<div class="steps">${P.steps.map((st, i) => {
@@ -581,7 +623,7 @@
       const cls = dn ? 'fin' : later ? 'lock' : atT || tw ? 'warn' : why ? 'lock' : st.nav ? 'nav' : 'go';
       let cnt = '';
       if (st.id === 'xan') cnt = J.ok && J.ok.xan ? (J.start && J.start.e > CAP - 250 && !used('xan') ? 'skipped – energy already high' : `${used('xan')} taken · energy stacked`) : `${used('xan')} of ${st.of} · ${fmt(E())} / ${fmt(P.stackE)} energy`;
-      else if (st.id === 'con') cnt = `happy ${fmt(D ? D.happy : 0)} / ${fmt(P.target)} · ~${st.of} uses`;
+      else if (st.id === 'con') cnt = `happy ${fmt(D ? D.happy : 0)} / ${fmt(P.target)} · ${!idle && conUsed() ? `${conUsed()} of ` : ''}~${st.of} uses`;
       else if (st.of > 1) cnt = `${used(st.id)} of ${st.of}`;
       else cnt = dn ? 'done' : '';
       return `<div class="step ${dn ? 'done' : ''} ${now ? 'now' : ''} ${idle ? 'pre' : ''}"><span class="no">${dn ? '✓' : i + 1}</span>
@@ -673,7 +715,8 @@
   setInterval(() => {
     if (!key || document.hidden) return;
     const running = J.phase === 'stacking' || J.phase === 'active';
-    if (age() >= (running ? 20 : 300)) refresh(false);
+    const fast = running && J.ok && J.ok.ecs && !J.ok.gym2;     // 0.1.10: gym/refill steps follow your energy every 6 s
+    if (age() >= (fast ? 6 : running ? 20 : 300)) refresh(false);
     else if (ui.open && !setOpen && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#jpy'))) render();
   }, 5000);
 })();

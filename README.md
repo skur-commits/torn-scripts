@@ -75,4 +75,6 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
-Safety: nothing happens by itself – one click = one action (one item, or opening one Torn page). API key: Limited, stored only in your browser, only sent to api.torn.com (terms table in ⚙️ Settings).
+- **0.1.10:** ⚡ **USE REFILL** is one click (the same request as «Refill Energy Bar» on Torn's Points page; if Torn says no, the button opens the Points page). Ecstasy is only counted when a new drug cooldown starts and happy about doubles – fast candy + console can no longer close the console step. Refill and the second gym step also follow a refill done on Torn's page. *Jump complete* counts every Xanax in the stack and console uses from energy/happy (also uses outside Jumpy). The console plan uses the energy you really stacked. Job points are read until the jump starts. Next jump shows Xanax and candy times.
+
+Safety: nothing happens by itself – one click = one action (one item, one refill, or opening one Torn page). API key: Limited, stored only in your browser, only sent to api.torn.com (terms table in ⚙️ Settings).
