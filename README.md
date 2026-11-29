@@ -78,3 +78,17 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **0.1.10:** ⭐ **USE JOB POINTS** is one click (the same two requests as Torn's job page: choose the special, exchange the points). A later step is never locked – press it twice to skip ahead. A lock from old data is checked against Torn again before it stops you. ⚡ **USE REFILL** is one click (the same request as «Refill Energy Bar» on Torn's Points page; if Torn says no, the button opens the Points page). Ecstasy is only counted when a new drug cooldown starts and happy about doubles – fast candy + console can no longer close the console step. Refill and the second gym step also follow a refill done on Torn's page. *Jump complete* counts every Xanax in the stack and console uses from energy/happy (also uses outside Jumpy). The console plan uses the energy you really stacked. Job points are read until the jump starts. Next jump shows Xanax and candy times.
 
 Safety: nothing happens by itself – one click = one action (one item, one refill, one job special, or opening one Torn page). API key: Limited, stored only in your browser, only sent to api.torn.com (terms table in ⚙️ Settings).
+
+## 🃏 Card Counter – High-Low helper
+
+Install: [cardcounter.user.js](https://raw.githubusercontent.com/skur-commits/torn-scripts/main/cardcounter.user.js) (Tampermonkey or TornPDA).
+
+Counts the cards in Torn's High-Low deck (Casino → High-Low) and shows:
+- the best guess – **▲ HIGHER** or **▼ LOWER** – with the odds, and the chance of the same card,
+- every card that is left in the deck (13 tiles: green = higher than the dealer card, blue = lower, faded = none left),
+- your win streak toward the 25-in-a-row honor.
+
+How it counts: Torn's own answers give each card a fixed ID (1–52), so no card is counted twice. When Torn shuffles («Deck has been shuffled») the count starts over. The deck carries on across games – it is not new every game. If you open the page in the middle of a deck, the count is exact after the next shuffle.
+
+Safety: reads only Torn's answers on the High-Low page. It never clicks, never bets and never cashes in – you decide every guess. No API key needed.
+
