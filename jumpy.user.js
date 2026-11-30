@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.10
+// @version      0.1.11
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.10';
+  const VERSION = '0.1.11';
 
   /* =====================================================================
    *  STORAGE
@@ -42,7 +42,25 @@
   let D = load('data', null);
   let J = load('jump', { phase: 'idle' });
   let ui = load('ui', { open: false, min: false });
-  const saveJ = () => { J.ts = Date.now(); save('jump', J); }, saveUi = () => save('ui', ui);
+  // 0.1.11: several Torn tabs share one jump. Saving merges with what another tab saved (highest counts, every done step),
+  // and a tab with an old copy can never bring back a jump another tab closed. New / closed jumps are marked fresh.
+  const PH = { idle: 0, stacking: 1, active: 2, done: 3 };
+  function mergeJ(a, b) {
+    const m = Object.assign({}, a, b);
+    for (const k of ['used', 'loc']) { const x = Object.assign({}, a[k], b[k]); for (const i in x) x[i] = Math.max((a[k] || {})[i] || 0, (b[k] || {})[i] || 0); m[k] = x; }
+    m.ok = Object.assign({}, a.ok, b.ok); for (const i in m.ok) m.ok[i] = !!((a.ok || {})[i] || (b.ok || {})[i]);
+    m.eTop = Math.max(a.eTop || 0, b.eTop || 0); m.jp = Math.max(a.jp || 0, b.jp || 0);
+    m.phase = (PH[a.phase] || 0) > (PH[b.phase] || 0) ? a.phase : b.phase;
+    if (a.eEcsExact && !b.eEcsExact) { m.eEcs = a.eEcs; m.eEcsExact = true; m.ecsHappy = a.ecsHappy || b.ecsHappy; }
+    if (a.end && !b.end) m.end = a.end;
+    return m;
+  }
+  const saveJ = () => {
+    const s = load('jump', null);
+    if (J.fresh) delete J.fresh;
+    else if (s && (s.ts || 0) > (J.ts || 0)) { if (s.t0 && s.t0 === J.t0) J = mergeJ(s, J); else { J = s; return; } }
+    J.ts = Date.now(); save('jump', J);
+  }, saveUi = () => save('ui', ui);
   let setOpen = false, tosOpen = false, missWarned = false, msg = '', msgErr = false, busy = false;
 
   /* =====================================================================
@@ -125,6 +143,7 @@
         stats: { strength: val(u.strength), defense: val(u.defense), speed: val(u.speed), dexterity: val(u.dexterity) },
         ps: psOf(u), jpApi: jobPointsOf(u), points: val(u.points), gym: +u.active_gym || 0, coId: (u.job && u.job.company_id) || 0, coType: (u.job && u.job.company_type) || 0
       });
+      liveBars();
       await jobFromApi(); await fetchGyms();
       if (D.jpApi != null && cfg.jp !== D.jpApi) { cfg.jp = D.jpApi; saveCfg(); }
       if (withInv || !D.invT || Date.now() - D.invT > 10 * 60000) await fetchInv();
@@ -181,6 +200,20 @@
    *  PLAN
    * ===================================================================*/
   const E = () => D ? D.e : 0;
+  // 0.1.11: energy and happy straight from Torn's sidebar – it is live, the API can be up to ~30 s old
+  function sideBar(id, word) {
+    let el = document.querySelector(`#${id} [class*="bar-value"]`);
+    if (!el) { const a = [...document.querySelectorAll('[class*="bar-name"]')].find(x => x.textContent.trim().toLowerCase().startsWith(word)); el = a && a.parentElement && a.parentElement.querySelector('[class*="bar-value"]'); }
+    const m = el && el.textContent.replace(/,/g, '').match(/(\d+)\s*\/\s*(\d+)/);
+    return m ? { v: +m[1], max: +m[2] } : null;
+  }
+  function liveBars() {
+    if (!D) return false;
+    const e = sideBar('barEnergy', 'energy'), h = sideBar('barHappy', 'happy'); let ch = false;
+    if (e && (e.v !== D.e || e.max !== D.emax)) { D.e = e.v; D.emax = e.max || D.emax; ch = true; }
+    if (h && (h.v !== D.happy || h.max !== D.hmax)) { D.happy = h.v; D.hmax = h.max || D.hmax; ch = true; }
+    return ch;
+  }
   // 0.1.7: how many candy / eDVD fit in the booster cooldown right now (you can use one while it is 24h or less).
   // During a jump, what this jump already used is taken out again, so the plan does not shrink as you eat.
   function boosterBase() {
@@ -231,12 +264,12 @@
    * ===================================================================*/
   const used = id => (J.used && J.used[id]) || 0;
   // 0.1.10: another Torn tab in this browser may have moved the jump on – take the newest copy
-  function syncJ() { const s = load('jump', null); if (s && (s.ts || 0) > (J.ts || 0)) J = s; }
+  function syncJ() { const s = load('jump', null); if (s && (s.ts || 0) > (J.ts || 0)) { J = s.t0 && s.t0 === J.t0 ? Object.assign(mergeJ(J, s), { ts: s.ts }) : s; } }
   function track() {
     if (!D || J.phase === 'idle' || J.phase === 'done') return;
     const P = plan(), s0 = J.start || {}, f = boostF();
     J.used = J.used || {}; J.ok = J.ok || {};
-    if (J.phase === 'stacking' && D.jpApi != null) J.jp = D.jpApi;          // 0.1.10: job points are locked when the jump really starts, not at Start
+    if (J.phase === 'stacking' && D.jpApi != null && !J.ok.perk) J.jp = Math.max(J.jp || 0, D.jpApi);   // job points can only grow while you stack – spending them never wipes the plan
     if (!J.ok.ecs) J.eTop = Math.max(J.eTop || 0, D.e);                       // highest energy before Ecstasy = your stack
     // Xanax: done when one more would push energy over 1,000 – or as soon as a later step has started
     if (D.e > CAP - 250) J.ok.xan = true;
@@ -370,7 +403,7 @@
     const w = waitFor(); if (w.s && !stacked) return say(`Not ready – ${w.why} cooldown ${hm(w.s)} left.`, true);
     if (missing(plan()).length && !missWarned) { missWarned = true; return render(); }
     missWarned = false;
-    J = { phase: 'stacking', t0: Date.now(), jump: cfg.jump, jp: cfg.jp, used: {}, ok: {}, eTop: D.e, start: { e: D.e, happy: D.happy, booster: cdNow('booster'), drug: cdNow('drug'), stats: Object.assign({}, D.stats), points: D.points, ps: Object.assign({}, D.ps || {}) } };
+    J = { fresh: true, phase: 'stacking', t0: Date.now(), jump: cfg.jump, jp: cfg.jp, used: {}, ok: {}, eTop: D.e, start: { e: D.e, happy: D.happy, booster: cdNow('booster'), drug: cdNow('drug'), stats: Object.assign({}, D.stats), points: D.points, ps: Object.assign({}, D.ps || {}) } };
     // a jump already going: count the Xanax in the stack (and candy already eaten) as done
     const xanIn = stacked ? Math.min(cfg.xan, Math.floor(D.e / 250)) : 0;
     if (xanIn && J.start.ps.xan != null) J.start.ps.xan -= xanIn;
@@ -505,8 +538,8 @@
     if (id === 'gym' && D) J.ptsGym = D.points;
     track(); saveJ(); render();
   }
-  function closeJump() { J = { phase: 'idle' }; saveJ(); say('Jump closed. The Next jump box counts down.'); render(); }
-  function cancelJump() { if (!confirm('Stop this jump in Jumpy? (Nothing in Torn changes.)')) return; J = { phase: 'idle' }; saveJ(); render(); }
+  function closeJump() { J = { phase: 'idle', fresh: true }; saveJ(); say('Jump closed. The Next jump box counts down.'); render(); }
+  function cancelJump() { if (!confirm('Stop this jump in Jumpy? (Nothing in Torn changes.)')) return; J = { phase: 'idle', fresh: true }; saveJ(); render(); }
 
   /* =====================================================================
    *  UI
@@ -728,7 +761,7 @@
       case 'tos': tosOpen = !tosOpen; return render();
       case 'savekey': { const v = (document.getElementById('jpy-key').value || '').trim(); if (!/^[A-Za-z0-9]{16}$/.test(v)) return say('A Torn API key is 16 letters and numbers.', true); key = v; save('key', v); say('Key saved – reading your data …'); render(); return refresh(true); }
       case 'delkey': if (!confirm('Remove the API key from Jumpy?')) return; key = ''; save('key', ''); D = null; save('data', null); return render();
-      case 'jump': if (J.phase === 'stacking' || J.phase === 'active') return say('A jump is running – finish or stop it first.', true); cfg.jump = el.dataset.j; saveCfg(); missWarned = false; if (J.phase === 'done') J = { phase: 'idle' }; return render();
+      case 'jump': if (J.phase === 'stacking' || J.phase === 'active') return say('A jump is running – finish or stop it first.', true); cfg.jump = el.dataset.j; saveCfg(); missWarned = false; if (J.phase === 'done') { J = { phase: 'idle', fresh: true }; saveJ(); } return render();
       case 'start': return el.classList.contains('lock') && !missWarned ? say(key ? `Not ready – ${waitFor().why} cooldown ${hm(waitFor().s)} left.` : 'Add your API key first (⚙️ Settings).', true) : startJump();
       case 'nomiss': missWarned = false; return render();
       case 'step': {
@@ -761,6 +794,7 @@
   setInterval(() => {
     build();
     if (location.href !== lastHref) { lastHref = location.href; if (ui.open) render(); }
+    if ((J.phase === 'stacking' || J.phase === 'active') && liveBars()) { syncJ(); track(); if (ui.open && !setOpen) render(); else if (!ui.open) build(); }
     const t = document.getElementById('jpy-tick');
     if (t) { const s = toTick(); t.textContent = `⏱ ${mmss(s)} to tick`; t.className = 'tick ' + (D && D.happy > (D.hmax || 0) && s < 180 ? 'hot' : 'ok'); }
   }, 1000);
