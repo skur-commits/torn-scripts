@@ -89,7 +89,7 @@ Counts the cards in Torn's High-Low deck (Casino → High-Low) and shows:
 - every card that is left in the deck (13 tiles: green = higher than the dealer card, blue = lower, faded = none left),
 - your win streak toward the 25-in-a-row honor.
 
-How it counts: Torn's own answers give each card a fixed ID (1–52), so no card is counted twice. When Torn shuffles («Deck has been shuffled») the count starts over. The deck carries on across games – it is not new every game. If you open the page in the middle of a deck, the count is exact after the next shuffle.
+How it counts: Torn's own answers give each card a fixed ID (1–52), so no card is counted twice. Torn shuffles the full deck after 20 cards, at the end of that round («Deck has been shuffled») – the count then starts over with the next dealer card. (0.1.1 fixed a bug where the card from the shuffle round was counted in the new deck, which made the count reset in the middle of a deck.) The deck carries on across games – it is not new every game. If you open the page in the middle of a deck, the count is exact after the next shuffle.
 
 Safety: reads only Torn's answers on the High-Low page. It never clicks, never bets and never cashes in – you decide every guess. No API key needed.
 

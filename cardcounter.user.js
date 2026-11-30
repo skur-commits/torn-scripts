@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Card Counter – Torn High-Low helper
 // @namespace    cardcounter.torn
-// @version      0.1.0
+// @version      0.1.1
 // @description  Counts the cards in Torn's High-Low deck and shows the best guess (Higher / Lower) with the odds, plus every card that is left in the deck. Reads only Torn's own answers – it never clicks for you.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/page.php?sid=highlow*
@@ -17,10 +17,11 @@
   'use strict';
   if (window.top !== window.self || window.__cardCounter) return;
   window.__cardCounter = true;
-  const VERSION = '0.1.0';
+  const VERSION = '0.1.1';
   const R = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];   // Aces high, 2s low (Torn Wiki)
   const KEY = 'cardcounter_v1';
-  const rankOfId = id => R[Math.ceil(+id / 4) - 1] || null;                         // card IDs 1–52: 1–4 = 2 … 49–52 = A
+  // card IDs 1–52: 1–4 = 2 … 49–52 = A. «c:<suit>-<rank>» = the card on the table when the page opened (ID not known yet)
+  const rankOfId = id => String(id).startsWith('c:') ? String(id).split('-').pop() : (R[Math.ceil(+id / 4) - 1] || null);
 
   // ---- state (kept in this browser, so a reload mid-deck keeps the count) ----
   let S = { ids: [], partial: true, shuffles: 0, curId: null, cur: null, wins: 0, best: 0, min: false, t: 0 };
@@ -36,13 +37,15 @@
     const dId = g.dealerCard != null && g.dealerCard !== '' ? String(g.dealerCard) : null;
     const pId = g.playerCard != null && g.playerCard !== '' ? String(g.playerCard) : null;
     let ids = seen();
-    if (shuffled && pId && S.lastShufKey !== `${g.move}|${pId}`) {
-      // Torn shuffled before drawing your card: your card is the first card of the new deck,
-      // the dealer card on the table belonged to the old deck
-      S.lastShufKey = `${g.move}|${pId}`; ids = new Set([pId]); S.partial = false; S.shuffles++;
-    } else {
+    const shufKey = `${g.move}|${dId}|${pId}`;
+    if (shuffled && S.lastShufKey !== shufKey) {
+      // 0.1.1 (checked against 70+ real answers 30.11): Torn shuffles AFTER this round – both cards on the table go back,
+      // the new deck is all 52 cards and starts with the next dealer card
+      S.lastShufKey = shufKey; ids = new Set(); S.partial = false; S.shuffles++;
+    } else if (!shuffled) {
       if (dId && dId !== S.curId && ids.has(dId)) { ids = new Set(); S.partial = false; S.shuffles++; }   // fallback: a counted card came back
-      for (const id of [g.lastDealerCard, g.lastPlayerCard, pId, dId]) if (id != null && id !== '') ids.add(String(id));
+      const cc = g.dealerCardInfo && g.dealerCardInfo.classCode; if (cc) ids.delete('c:' + cc);           // the card read from the page now has its ID
+      for (const id of [pId, dId]) if (id != null && id !== '') ids.add(String(id));
     }
     S.ids = [...ids];
     if (dId) { S.curId = dId; S.cur = (g.dealerCardInfo && g.dealerCardInfo.nameShort) || rankOfId(dId); }
@@ -108,7 +111,11 @@
     });
     // dealer card already on the table when the page opens
     const m = ((document.querySelector('.dealer-card .face2') || {}).className || '').match(/card-\w+-(\w+)/);
-    if (m && m[1] !== 'back' && !S.cur) S.cur = m[1];
+    if (m && m[1] !== 'back') {
+      if (!S.cur) S.cur = m[1];
+      const cc = ((document.querySelector('.dealer-card .face2') || {}).className || '').match(/card-(\w+-\w+)/);
+      if (cc && !S.curId && !S.ids.includes('c:' + cc[1])) { S.ids.push('c:' + cc[1]); save(); }   // count the card already on the table
+    }
     draw();
   }
   const pc = x => (x * 100).toFixed(0) + '%';
@@ -132,7 +139,7 @@
     box.innerHTML = `<div class="hd"><b>🃏 Card Counter</b><span class="v">v${VERSION}</span><span class="mini">${mini}</span>
         <span class="ad">Like it? Send a Xanax to Toppzy</span><button data-a="min" title="${S.min ? 'Open' : 'Minimize'}">${S.min ? '▢' : '▁'}</button></div>
       <div class="bd">${pick}
-        <div class="sm" style="margin-top:8px">Cards left in the deck: <b style="color:#eee">${n}</b> of 52 <span style="color:#666">(green = higher, blue = lower)</span></div>
+        <div class="sm" style="margin-top:8px">Cards left in the deck: <b style="color:#eee">${n}</b> of 52 <span style="color:#666">(green = higher, blue = lower)</span>${S.partial ? '' : `<br>Dealt from this deck: <b style="color:#eee">${S.ids.length}</b> · Torn shuffles after 20 cards`}</div>
         <div class="deck">${deck}</div>
         <div class="sm">Win streak: <b style="color:#eee">${S.wins || 0}</b> / 25 · best today ${S.best || 0}${S.pot != null ? ` · pot $${(+S.pot).toLocaleString('en-US')}` : ''}</div>
         ${S.partial ? '<div class="warn">Started in the middle of a deck – the count is exact after the next shuffle («Deck has been shuffled»).</div>' : ''}
