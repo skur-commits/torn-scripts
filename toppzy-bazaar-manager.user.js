@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Toppzy Manager
 // @namespace    toppzy.torn
-// @version      0.4.1
+// @version      0.4.2
 // @description  Shopkeeper – bazaar manager for Torn: overview of everything in your bazaar (also sold-out items), price suggestions from the Item Market and bazaars (bazaar prices via weav3r.dev), a safety floor you choose (% of market value, shop price, price paid abroad), fixed prices per item, and changes you can prepare anywhere – even while flying. One click = one action: the script only fills fields, you always press Torn's own buttons.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.4.1';
+  const VERSION = '0.4.2';
 
   /* =====================================================================
    *  SETTINGS
@@ -173,19 +173,29 @@
       if (t.bzQty !== 0) { t.bzQty = 0; t.soldOutAt = Date.now(); }
     }
   }
+  // 0.4.2: a category Torn does not answer is tried again (too many requests / network / backend), and a scan
+  // where categories failed says so instead of showing an empty inventory
   async function fetchInventory(cats) {
-    const inv = {};
+    const inv = {}, failed = [];
     for (const c of cats) {
-      try {
-        const j = await torn(`user/inventory?cat=${encodeURIComponent(c)}&limit=250`, 'Your inventory');
-        for (const it of (j.inventory && j.inventory.items) || []) {
-          if (it.equipped || it.faction_owned) continue;
-          const id = String(it.id);
-          inv[id] = inv[id] || { id, name: it.name, type: c, amount: 0 };
-          inv[id].amount += it.amount;
+      let j = null, err = null;
+      for (let a = 0; a < 3 && !j; a++) {
+        try { j = await torn(`user/inventory?cat=${encodeURIComponent(c)}&limit=250`, 'Your inventory'); }
+        catch (e) {
+          if ([2, 7, 16].includes(e.code)) throw e;
+          err = e; if (![5, -1, 8, 9, 17].includes(e.code)) break;
+          setStatus(`Torn API busy – waiting before ${c} …`); await sleep(e.code === 5 ? 20000 : 3000);
         }
-      } catch (e) { if ([2, 7, 16].includes(e.code)) throw e; }
+      }
+      if (!j) { failed.push({ c, why: err ? err.message.replace(/^Your inventory: /, '') : 'no answer' }); continue; }
+      for (const it of (j.inventory && j.inventory.items) || []) {
+        if (it.equipped || it.faction_owned) continue;
+        const id = String(it.id);
+        inv[id] = inv[id] || { id, name: it.name, type: c, amount: 0 };
+        inv[id].amount += it.amount;
+      }
     }
+    inv.__failed = failed;
     return inv;
   }
   async function fetchPrice(id, force) {
@@ -313,7 +323,9 @@
   /* =====================================================================
    *  REFRESH
    * ===================================================================*/
-  let busy = false, invAll = null;
+  let busy = false, invAll = null, invAllT = 0;
+  // 0.4.2: the scanned inventory is kept between page loads – Scan now only when you want fresh numbers
+  { const c = load('invAll', null); if (c && c.inv && Date.now() - (c.t || 0) < 7 * 864e5) { invAll = c.inv; invAllT = c.t; } }
   async function guard(fn) {
     if (busy) toast('Waiting for the price check to finish …');
     for (let i = 0; i < 150 && busy; i++) await sleep(200);          // wait for a running refresh instead of silently doing nothing
@@ -333,11 +345,14 @@
     await fetchBazaar();
     const cats = scanAll ? ALL_CATS : [...new Set(Object.values(items).map(t => t.type).filter(Boolean))];
     setStatus(`Loading inventory (${cats.length} categories) …`);
-    const inv = await fetchInventory(cats);
-    for (const id in items) items[id].inv = inv[id] ? inv[id].amount : 0;
+    const inv = await fetchInventory(cats), failed = inv.__failed || []; delete inv.__failed;
+    if (failed.length && failed.length === cats.length) throw new Error(`Inventory: Torn did not answer (${failed[0].why}). Nothing was changed – try again in a minute.`);
+    if (failed.length) toast(`⚠ Inventory: ${failed.length} of ${cats.length} categories did not load (${[...new Set(failed.map(f => f.why))].join('; ')}): ${failed.map(f => f.c).join(', ')}. Scan again in a minute.`, true);
+    for (const id in items) if (!failed.some(f => f.c === items[id].type)) items[id].inv = inv[id] ? inv[id].amount : 0;
     setStatus('Loading market values and shop prices …');
     await fetchInvValues([...new Set([...Object.keys(items), ...(scanAll ? Object.keys(inv) : [])])]);
-    if (scanAll) invAll = inv;
+    if (scanAll) { invAll = inv; invAllT = Date.now(); save('invAll', { t: invAllT, inv }); }
+    else if (invAll) { for (const id in items) if (invAll[id] || items[id].inv) { if (!invAll[id]) invAll[id] = { id, name: items[id].name, type: items[id].type, amount: 0 }; invAll[id].amount = items[id].inv || 0; } save('invAll', { t: invAllT, inv: invAll }); }   // keep the kept list in step for your bazaar items
     const ids = Object.keys(items); let i = 0;
     for (const id of ids) { i++; setStatus(`Prices ${i}/${ids.length} …`); await fetchPrice(id, force); }
     lastRun = Date.now(); save('lastAuto', Date.now()); setStatus('');
@@ -582,7 +597,15 @@
     try { const j = await torn('user/basic', 'Your status'); const st = ((j.profile || {}).status || {}).state || ''; return /travel|abroad/i.test(st); } catch (e) { return false; }
   }
   const TRAVEL_MSG = "You're traveling – your changes are saved. Apply them when you're back in Torn.";
+  let applying = '';
+  const applyLbl = t => { applying = t; const b = document.querySelector('#tbm [data-a=apply]'); if (b) { b.textContent = t ? `⏳ ${t}` : b.textContent; b.disabled = !!t; } };
   async function actApply(lowOk) {
+    if (applying) return toast('Apply is already running …');
+    applyLbl('Starting …');
+    try { return await actApply2(lowOk); } finally { applyLbl(''); render(); }
+  }
+  const sends = it => it.bzQty > 0 || addOf(it) > 0;      // 0.4.2: only these reach Torn on Apply
+  async function actApply2(lowOk) {
     const c = planCounts();
     if (!c.total) return toast('No changes to apply.');
     if (!key) return askKey();
@@ -602,13 +625,13 @@
     applyNote = warn;
     if (c.price) {                                  // price guard
       const ok = await guard(async () => {
-        const ids = Object.keys(items).filter(id => items[id].plan && items[id].plan.price); let i = 0;
-        for (const id of ids) { i++; setStatus(`Checking prices ${i}/${ids.length} …`); await fetchPrice(id, true); }
+        const ids = Object.keys(items).filter(id => items[id].plan && items[id].plan.price && sends(items[id])); let i = 0;
+        for (const id of ids) { i++; setStatus(`Checking prices ${i}/${ids.length} …`); applyLbl(`Checking prices ${i}/${ids.length} …`); await fetchPrice(id, true); }
         setStatus('');
       });
       if (!ok) return;
       const moved = Object.values(items).filter(it => {
-        const pl = it.plan || {}; if (!pl.price || !pl.priceRef) return false;
+        const pl = it.plan || {}; if (!pl.price || !pl.priceRef || !sends(it)) return false;
         const now = lowestOther(prices[it.id]);
         return now && Math.abs(now - pl.priceRef) / pl.priceRef * 100 > (+cfg.guardPct || 1);
       });
@@ -1086,7 +1109,7 @@
         <button data-a="settings" class="ico gear-btn ${tab === 'set' ? 'on' : ''}" title="Settings">⚙️</button><button data-a="key" class="ico ${tab === 'key' ? 'on' : ''}" title="API key and Terms of Service">🔑</button><button data-a="min" class="ico" title="${minimized ? 'Show the whole panel' : 'Minimize – see the Torn page; Save/Add/Confirm buttons stay visible'}">${minimized ? '▢' : '▁'}</button><button data-a="close" class="ico" title="Close">✕</button>
       </header>
       <div class="bar">
-        <button data-a="apply" class="g" ${c.total ? '' : 'disabled'} title="${cfg.direct ? 'One click sends your changes straight to Torn (prices + removals, then new items). Open/Closed uses the Personalize page.' : 'Open the right bazaar page and fill in all your changes. You press Save / Add yourself.'}">▶ Apply${c.total ? ` (${c.total})` : ''}</button>${c.total && cfg.direct && !direct ? `<span class="hint">${[c.priceOut && `${c.priceOut} price${c.priceOut > 1 ? 's' : ''}`, c.rem && `${c.rem} removal${c.rem > 1 ? 's' : ''}`, c.qty && `${c.qty} item${c.qty > 1 ? 's' : ''} to add (${fmt(addValue())})`, c.fM && `${c.fM} change${c.fM > 1 ? 's' : ''} in Torn's form`, c.fA && `${c.fA} item${c.fA > 1 ? 's' : ''} filled in Torn's form`, c.bz && 'open/close'].filter(Boolean).join(' · ')}</span>` : ''}
+        <button data-a="apply" class="g" ${c.total && !applying ? '' : 'disabled'} title="${cfg.direct ? 'One click sends your changes straight to Torn (prices + removals, then new items). Open/Closed uses the Personalize page.' : 'Open the right bazaar page and fill in all your changes. You press Save / Add yourself.'}">${applying ? `⏳ ${esc(applying)}` : `▶ Apply${c.total ? ` (${c.total})` : ''}`}</button>${c.total && cfg.direct && !direct ? `<span class="hint">${[c.priceOut && `${c.priceOut} price${c.priceOut > 1 ? 's' : ''}`, c.rem && `${c.rem} removal${c.rem > 1 ? 's' : ''}`, c.qty && `${c.qty} item${c.qty > 1 ? 's' : ''} to add (${fmt(addValue())})`, c.fM && `${c.fM} change${c.fM > 1 ? 's' : ''} in Torn's form`, c.fA && `${c.fA} item${c.fA > 1 ? 's' : ''} filled in Torn's form`, c.bz && 'open/close'].filter(Boolean).join(' · ')}</span>` : ''}
         <button data-a="fill" class="bl" title="${mode === 'add' && !cfg.direct ? 'Fill amounts and prices for all items on this page now' : 'Refill all items in your bazaar list (amount from Settings) – nothing changes in Torn until you press ▶ Apply'}">📦 Fill all${mode === 'add' && !cfg.direct ? ' now' : ''}</button>
         <button data-a="adjust" class="bl" title="${mode === 'manage' && !cfg.direct ? 'Fill suggested prices for all items on this page now' : 'Suggested price on all items (your own prices are kept) – nothing changes in Torn until you press ▶ Apply'}">💲 Adjust all prices${mode === 'manage' && !cfg.direct ? ' now' : ''}</button>
         <span class="sp"></span>
@@ -1320,7 +1343,7 @@
     const val = i => i.amount * ((invValues[i.id] && invValues[i.id].mp) || 0);
     return `<div class="bar" style="padding:0 0 6px;border:0"><button class="g" data-a="scan">Scan now</button>
         <button data-a="trackall">+ Add all${invCat !== 'all' ? ' ' + esc(catName(invCat)) : ''} to bazaar list (except Never sell)</button>
-        <span class="hint">Only items you own. Equipped and faction items are hidden.</span></div>
+        <span class="hint">Only items you own. Equipped and faction items are hidden.${invAllT ? ` Scanned ${ago(invAllT)} – items on your bazaar list update by themselves.` : ''}</span></div>
       <div class="bar" style="padding:0 0 6px;border:0">
         <button data-a="invcat" data-c="all" class="${invCat === 'all' ? 'on' : ''}">All (${all.length})</button>
         ${Object.keys(cats).sort((a, b) => catName(a).localeCompare(catName(b))).map(c => `<button data-a="invcat" data-c="${esc(c)}" class="${invCat === c ? 'on' : ''}">${esc(catName(c))} (${cats[c]})</button>`).join('')}
