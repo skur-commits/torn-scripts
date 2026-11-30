@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Toppzy Manager
 // @namespace    toppzy.torn
-// @version      0.4.2
+// @version      0.4.3
 // @description  Shopkeeper – bazaar manager for Torn: overview of everything in your bazaar (also sold-out items), price suggestions from the Item Market and bazaars (bazaar prices via weav3r.dev), a safety floor you choose (% of market value, shop price, price paid abroad), fixed prices per item, and changes you can prepare anywhere – even while flying. One click = one action: the script only fills fields, you always press Torn's own buttons.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.4.2';
+  const VERSION = '0.4.3';
 
   /* =====================================================================
    *  SETTINGS
@@ -88,6 +88,10 @@
   if (load('ver', '') !== '0.3.4') {                // 0.3.4: Refill qty means «refill to N in total» (was «add N»)
     for (const id in items) { const p = items[id].plan; if (p && p.qty > 0) p.qty += items[id].bzQty || 0; }
     save('items', items); save('ver', '0.3.4');
+  }
+  if (load('ver2', '') !== '0.4.3') {              // 0.4.3: «Add from inv» = how many to move from inventory (was «refill to N in total»)
+    for (const id in items) { const p = items[id].plan; if (p && p.qty > 0) { const a = Math.max(0, p.qty - (items[id].bzQty || 0)); if (a > 0) p.add = a; } if (p) delete p.qty; }
+    save('items', items); save('ver2', '0.4.3');
   }
   for (const id in items) { const c = items[id].custom; if (c && c.name === 'profit' && c.priceSource === 'market') Object.assign(c, PRESETS.profit); }   // 0.3.8
   let prices = load('prices', {});        // id -> {t, imList, bzList, bzAvg, mv, bzOk}
@@ -292,8 +296,8 @@
    *  PLAN
    * ===================================================================*/
   const P = it => (it.plan = it.plan || {});
-  // Refill to N = N in the bazaar in total → how many to add now
-  const addOf = (it, have) => { const pl = it.plan || {}; if (!(pl.qty > 0)) return 0; const h = have == null ? (it.inv || 0) : have; return Math.max(0, Math.min(pl.qty - (it.bzQty || 0), h)); };
+  // «Add from inv» N = move N from your inventory to the bazaar (never more than you have)
+  const addOf = (it, have) => { const pl = it.plan || {}; if (!(pl.add > 0)) return 0; const h = have == null ? (it.inv || 0) : have; return Math.max(0, Math.min(pl.add, h)); };
   function planCounts() {
     let price = 0, qty = 0, rem = 0, priceOut = 0, priceNoQty = 0;
     for (const id in items) {
@@ -310,7 +314,7 @@
     p.price = Math.round(v); p.locked = !!locked; p.priceRef = lowestOther(prices[it.id]) || 0; p.t = Date.now();
   }
   function qtyFor(have, it) {
-    if (it && it.plan && it.plan.qty > 0) return addOf(it, have);
+    if (it && it.plan && it.plan.add > 0) return addOf(it, have);
     if (cfg.qtyMode === 'minus1') return have - 1;
     if (cfg.qtyMode === 'leave') return have - (+cfg.leaveQty || 0);
     if (cfg.qtyMode === 'pct') return Math.floor(have * (+cfg.pctQty || 0) / 100);
@@ -490,11 +494,11 @@
       const it = items[r.id] || { id: r.id, name: r.name, type: '', floor: null, plan: {} };
       if (isNever(it.name || r.name)) continue;
       let q;
-      if (mode === 'plan') { if (!(it.plan && it.plan.qty > 0)) continue; q = addOf(it, r.have); }
+      if (mode === 'plan') { if (!(it.plan && it.plan.add > 0)) continue; q = addOf(it, r.have); }
       else {
         if (!items[r.id]) continue;                         // Fill all = only items in my list
         if (it.plan && it.plan.remove) continue;
-        if (status(it).k === 'shop' && !(it.plan && it.plan.qty > 0)) continue;   // a shop pays more – sell it there
+        if (status(it).k === 'shop' && !(it.plan && it.plan.add > 0)) continue;   // a shop pays more – sell it there
         q = qtyFor(r.have, it);
       }
       if (!(q > 0)) { skipped++; continue; }
@@ -586,7 +590,7 @@
     let n = 0;
     for (const it of fillScope()) {
       const q = qtyFor(it.inv || 0, Object.assign({}, it, { plan: {} }));
-      if (q > 0) { P(it).qty = (it.bzQty || 0) + q; n++; }
+      if (q > 0) { P(it).add = q; n++; }
     }
     persist(); render();
     toast(n ? `${n} refills ready – press ▶ Apply when you're in Torn.` : 'Nothing in your inventory to fill with.');
@@ -619,7 +623,7 @@
     if (c.priceOut || c.rem || c.fM) steps.push('manage');          // prices on items for sale + removals
     if (c.qty || c.fA) steps.push('add');                            // refills (empty items use their planned price here)
     if (c.bz) steps.push('personalize');
-    const warn = c.priceNoQty ? `${c.priceNoQty} empty item${c.priceNoQty > 1 ? 's have' : ' has'} a price but no refill amount – press 📦 Fill all or set Refill to.` : '';
+    const warn = c.priceNoQty ? `${c.priceNoQty} empty item${c.priceNoQty > 1 ? 's have' : ' has'} a price but no refill amount – press 📦 Fill all or set «Add from inv».` : '';
     if (!steps.length) return toast(warn || 'Nothing to apply.', true);
     if (warn) toast(warn, true);
     applyNote = warn;
@@ -756,7 +760,7 @@
     }
     // 2) refills planned in the panel (items not already in the form)
     for (const it of Object.values(items)) {
-      if (!(it.plan && it.plan.qty > 0) || isNever(it.name) || inForm.has(String(it.id))) continue;
+      if (!(it.plan && it.plan.add > 0) || isNever(it.name) || inForm.has(String(it.id))) continue;
       const stacks = inv.filter(x => String(x.itemID || x.ID) === String(it.id) && !+x.equiped && !+x.untradable && !used.has(x.armoryID));
       const have = stacks.reduce((t, x) => t + (+x.Qty || 0), 0);
       let q = addOf(it, have); if (!(q > 0)) continue;
@@ -778,7 +782,7 @@
     for (const d of done) {
       const it = d.it; it.bzQty = (it.bzQty || 0) + d.q; if (!it.bzPrice || it.bzQty === d.q) it.bzPrice = d.pr; it.soldOutAt = 0;
       if (it.inv > 0) it.inv = Math.max(0, it.inv - d.q);
-      it.plan = it.plan || {}; delete it.plan.qty; delete it.plan.price; delete it.plan.locked; delete it.plan.priceRef;
+      it.plan = it.plan || {}; delete it.plan.add; delete it.plan.qty; delete it.plan.price; delete it.plan.locked; delete it.plan.priceRef;
     }
     clearForm();
     return (r.logs || [r.text]).map(strip).concat(why ? [why.trim()] : []);
@@ -891,7 +895,7 @@
     const it = items[id]; if (!it) return;
     if (!it.bzQty) { delete items[id]; if (openCard === id) openCard = null; persist(); render(); toast(`${it.name} removed from the list.`); return; }
     if (!confirm(`Remove all ${it.bzQty} ${it.name} from your bazaar and from the list?`)) return;
-    P(it).remove = true; delete it.plan.price; delete it.plan.qty;
+    P(it).remove = true; delete it.plan.price; delete it.plan.add;
     persist();
     if (pageMode() === 'manage') { const { r } = fillManage('plan'); hookSave(/save changes/i, () => { });  toast(r ? `Remove field filled – ${SAVE_TXT.manage}.` : 'Could not find the item on this page.'); }
     else toast(`${it.name} will be removed when you press ▶ Apply.`);
@@ -1145,7 +1149,7 @@
     w.querySelectorAll('[data-f]').forEach(e => e.onclick = () => { filter = e.dataset.f; render(); });
     w.querySelectorAll('[data-a]').forEach(e => { if (e.tagName !== 'SELECT') e.onclick = ev => { ev.preventDefault(); act(e.dataset.a, e); }; });
     w.querySelectorAll('input.cp').forEach(e => e.onchange = () => { const it = items[e.dataset.id]; if (!it) return; setPlanPrice(it, num(e.value), true); persist(); render(); });
-    w.querySelectorAll('input.pq').forEach(e => e.onchange = () => { const it = items[e.dataset.id]; if (!it) return; const v = num(e.value); if (v > 0) P(it).qty = v; else delete P(it).qty; persist(); render(); });
+    w.querySelectorAll('input.pq').forEach(e => e.onchange = () => { const it = items[e.dataset.id]; if (!it) return; const v = num(e.value); if (v > 0) P(it).add = Math.min(v, it.inv || v); else delete P(it).add; persist(); render(); });
     w.querySelectorAll('[data-set]').forEach(e => e.onchange = () => {
       const k = e.dataset.set;
       let v = e.type === 'checkbox' ? e.checked : e.value;
@@ -1189,36 +1193,37 @@
     const simple = cfg.view !== 'advanced';
     if (simple && mobileLayout()) return `<div class="cards">${list.map(viewItemCard).join('')}</div>`;
     const head = simple
-      ? `<tr><th></th><th>Item</th><th class="n">In bazaar</th><th class="n">Inv</th><th class="n">Price</th><th>New price</th><th>Refill to</th><th class="stc">Status</th><th></th></tr>`
+      ? `<tr><th></th><th>Item</th><th class="n">In bazaar</th><th class="n">Inv</th><th class="n">Price</th><th>New price</th><th>Add from inv</th><th class="stc">Status</th><th></th></tr>`
       : `<tr><th></th><th>Item</th><th class="n">In bazaar</th><th class="n opt">Inv</th><th class="n">Your price</th>
       <th class="n opt" title="Torn may cache Item Market prices for up to 1 hour">Lowest IM</th><th class="n opt">Lowest bazaar</th><th class="n opt">Avg bazaar</th><th class="n opt">Market</th>
-      <th class="n">Suggested</th><th>Change price</th><th>Refill to</th><th>Status</th><th></th></tr>`;
+      <th class="n">Suggested</th><th>Change price</th><th>Add from inv</th><th>Status</th><th></th></tr>`;
     return `<table class="${simple ? 'simple' : 'adv'}">${head}` +
       list.map(it => {
         const p = prices[it.id] || {}, s = status(it), pl = it.plan || {}, sug = suggest(it, prices[it.id]);
         const fi = floorInfo(it), uniq = isUnique(it), low = lowPrice(it);
-        const cls = pl.remove ? 'removing' : (pl.price || pl.qty) ? 'planned' : '';
+        const cls = pl.remove ? 'removing' : (pl.price || pl.add) ? 'planned' : '';
         const gear = `<td><a class="gear ${it.custom || it.floor != null || it.fixed > 0 ? 'custom' : ''}" data-a="card" data-id="${it.id}" title="Settings for this item">⚙</a></td>`;
         const name = `<td><a href="https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${it.id}" target="_blank">${esc(it.name || it.id)}</a>${fi.v ? ` <span class="lock" title="Floor ${fmt(fi.v)} – ${fi.why}. Suggested prices never go below this.">🔒</span>` : ''}${it.fixed > 0 ? ` <span class="hint" title="Fixed price ${fmt(it.fixed)} – set with ⚙">📌</span>` : ''}${!simple && it.custom ? ' <span class="hint" title="Own price strategy">★</span>' : ''}${!simple && isRare(it, p) ? ' <span class="hint" title="Rare: few Item Market listings – priced from the cheapest Item Market listing (Settings → Advanced)">rare</span>' : ''}</td>`;
         const lowTxt = low ? `<div class="lowtxt">below floor ${fmt(fi.v)} (${fi.why})</div>` : '';
         const cpInput = `<input class="cp ${pl.price ? 'set' : ''} ${low ? 'low' : ''}" data-id="${it.id}" value="${pl.price ? pl.price.toLocaleString('en-US') : ''}" placeholder="new price">${pl.price ? ` <button class="mini" data-a="undo" data-id="${it.id}" title="Undo">↺</button>` : ''}`;
-        // Refill to N = N in the bazaar in total
-        const add = addOf(it), hasQ = pl.qty > 0;
-        const refill = (it.inv > 0 || hasQ)
-          ? `<input class="pq" data-id="${it.id}" value="${hasQ ? pl.qty : ''}" placeholder="${it.bzQty || 0}" title="How many you want in your bazaar in total" style="${hasQ ? 'border-color:#6aa84f;color:#b6d7a8' : ''}"> <button class="max" data-a="max" data-id="${it.id}" title="All you have: ${(it.bzQty || 0) + (it.inv || 0)} in total">Max</button>${hasQ ? `<span class="add">+${add}</span>` : ''}${s.k === 'shop' ? '<div class="hint">shop pays more</div>' : ''}`
+        // «Add from inv» N = move N from inventory to the bazaar
+        const add = addOf(it), hasQ = pl.add > 0;
+        const refill = it.inv > 0
+          ? `<input class="pq" data-id="${it.id}" value="${hasQ ? add : ''}" placeholder="0" title="How many to move from your inventory to the bazaar" style="${hasQ ? 'border-color:#6aa84f;color:#b6d7a8' : ''}"> <span class="hint">of ${it.inv}</span> <button class="max" data-a="max" data-id="${it.id}" title="All ${it.inv} in your inventory">Max</button>${s.k === 'shop' ? '<div class="hint">shop pays more</div>' : ''}`
           : `<span class="hint">${s.k === 'shop' ? 'shop pays more' : 'none in inv'}</span>`;
+        const inBz = add ? `${it.bzQty || 0} → <b style="color:#b6d7a8">${(it.bzQty || 0) + add}</b>` : `${it.bzQty || 0}`;
         const st = `<span class="st" style="background:${pl.remove ? '#e06666' : s.col}" title="${esc(pl.remove ? 'Removing' : s.txt)}">${pl.remove ? 'Removing' : esc(s.txt)}</span>`;
         if (simple) {
           const showSug = !pl.price && !uniq && s.k !== 'shop' && sug && sug !== (it.bzQty ? it.bzPrice : 0);
           return `<tr class="${cls}">${gear}${name}
-          <td class="n">${it.bzQty || 0}</td><td class="n">${it.inv || 0}</td>
+          <td class="n">${inBz}</td><td class="n">${it.inv || 0}</td>
           <td class="n">${it.bzQty ? fmt(it.bzPrice) : '–'}</td>
           <td>${cpInput}${showSug ? ` <button class="sug" data-a="usesug" data-id="${it.id}" title="Use the suggested price">⇐ ${fmt(sug)}</button>` : ''}${uniq && !pl.price ? ' <span class="hint" title="Weapons/armor: quality and bonuses vary – set the price yourself">manual</span>' : ''}${lowTxt}</td>
           <td>${refill}</td><td>${st}</td>
           <td><a data-a="remove" data-id="${it.id}" title="Remove from bazaar and list">✕</a></td></tr>` + (openCard === it.id ? viewCard(it) : '');
         }
         return `<tr class="${cls}">${gear}${name}
-          <td class="n">${it.bzQty || 0}</td><td class="n opt">${it.inv || 0}</td>
+          <td class="n">${inBz}</td><td class="n opt">${it.inv || 0}</td>
           <td class="n">${it.bzQty ? fmt(it.bzPrice) : '–'}</td>
           <td class="n opt" title="Checked ${ago(p.t)} (Torn may cache up to 1 h)">${fmt(nth(p.imList, 0))}${p.t ? `<div class="hint">${ago(p.t)}</div>` : ''}</td>
           <td class="n opt">${p.t && cfg.useWeav3r && p.bzOk === false ? '<span class="hint" title="weav3r.dev did not answer – Item Market only">n/a</span>' : fmt(nth(p.bzList, 0))}</td>
@@ -1236,19 +1241,19 @@
   function viewItemCard(it) {
     const s = status(it), pl = it.plan || {}, sug = suggest(it, prices[it.id]);
     const fi = floorInfo(it), uniq = isUnique(it), low = lowPrice(it);
-    const cls = pl.remove ? 'removing' : (pl.price || pl.qty) ? 'planned' : '';
-    const add = addOf(it), hasQ = pl.qty > 0;
+    const cls = pl.remove ? 'removing' : (pl.price || pl.add) ? 'planned' : '';
+    const add = addOf(it), hasQ = pl.add > 0;
     const showSug = !pl.price && !uniq && s.k !== 'shop' && sug && sug !== (it.bzQty ? it.bzPrice : 0);
     return `<div class="it ${cls}">
       <div class="r1"><a class="gear ${it.custom || it.floor != null || it.fixed > 0 ? 'custom' : ''}" data-a="card" data-id="${it.id}" title="Settings for this item">⚙</a>
         <span class="nm"><a href="https://www.torn.com/page.php?sid=ItemMarket#/market/view=search&itemID=${it.id}" target="_blank">${esc(it.name || it.id)}</a>${fi.v ? ` <span class="lock" title="Floor ${fmt(fi.v)} – ${fi.why}">🔒</span>` : ''}</span>
         <span class="st" style="background:${pl.remove ? '#e06666' : s.col}">${pl.remove ? 'Removing' : esc(s.txt)}</span>
         <a class="x" data-a="remove" data-id="${it.id}" title="Remove from bazaar and list">✕</a></div>
-      <div class="r2">In bazaar <b>${it.bzQty || 0}</b> · Inv <b>${it.inv || 0}</b> · Price <b>${it.bzQty ? fmt(it.bzPrice) : '–'}</b>${fi.v ? ` · Floor ${fmt(fi.v)}` : ''}</div>
+      <div class="r2">In bazaar <b>${it.bzQty || 0}${add ? ` → ${(it.bzQty || 0) + add}` : ''}</b> · Inv <b>${it.inv || 0}</b> · Price <b>${it.bzQty ? fmt(it.bzPrice) : '–'}</b>${fi.v ? ` · Floor ${fmt(fi.v)}` : ''}</div>
       <div class="r3"><label>New price</label><input class="cp ${pl.price ? 'set' : ''} ${low ? 'low' : ''}" data-id="${it.id}" value="${pl.price ? pl.price.toLocaleString('en-US') : ''}" placeholder="new price" inputmode="numeric">
         ${pl.price ? `<button class="mini" data-a="undo" data-id="${it.id}" title="Undo">↺</button>` : ''}${showSug ? `<button class="sug" data-a="usesug" data-id="${it.id}">⇐ ${fmt(sug)}</button>` : ''}${uniq && !pl.price ? '<span class="hint">manual price</span>' : ''}</div>
       ${low ? `<div class="lowtxt">below floor ${fmt(fi.v)} (${fi.why})</div>` : ''}
-      <div class="r3"><label>Refill to</label>${(it.inv > 0 || hasQ) ? `<input class="pq" data-id="${it.id}" value="${hasQ ? pl.qty : ''}" placeholder="${it.bzQty || 0}" inputmode="numeric" style="${hasQ ? 'border-color:#6aa84f;color:#b6d7a8' : ''}"><button class="max" data-a="max" data-id="${it.id}">Max</button>${hasQ ? `<span class="add">+${add}</span>` : ''}${s.k === 'shop' ? '<span class="hint">shop pays more</span>' : ''}` : `<span class="hint">${s.k === 'shop' ? 'shop pays more' : 'none in inventory'}</span>`}</div>
+      <div class="r3"><label>Add from inv</label>${it.inv > 0 ? `<input class="pq" data-id="${it.id}" value="${hasQ ? add : ''}" placeholder="0" inputmode="numeric" style="${hasQ ? 'border-color:#6aa84f;color:#b6d7a8' : ''}"><span class="hint">of ${it.inv}</span><button class="max" data-a="max" data-id="${it.id}">Max</button>${s.k === 'shop' ? '<span class="hint">shop pays more</span>' : ''}` : `<span class="hint">${s.k === 'shop' ? 'shop pays more' : 'none in inventory'}</span>`}</div>
       ${openCard === it.id ? `<div class="cardbox">${cardInner(it)}</div>` : ''}
     </div>`;
   }
@@ -1416,7 +1421,7 @@
         Never below <input data-set="minPctOfMV" value="${cfg.minPctOfMV}" style="width:50px"> % of the market price</div>` : ''}
 
       <h4>📦 Fill all <span class="info" title="Fill all uses the items in your bazaar list. Add items under «➕ Add from inventory». Items where a shop pays more are skipped.">ⓘ</span></h4>
-      <div class="q"><div>How many of each? <span class="info" title="A «Refill to» amount you set on an item always wins over this.">ⓘ</span></div><select data-set="qtyMode">${o('qtyMode', 'all', 'Everything in inventory')}${o('qtyMode', 'minus1', 'Fill all −1 (keep 1)')}${o('qtyMode', 'leave', 'All but N (keep N)')}${o('qtyMode', 'pct', 'Percentage')}</select>
+      <div class="q"><div>How many of each? <span class="info" title="An «Add from inv» amount you set on an item always wins over this.">ⓘ</span></div><select data-set="qtyMode">${o('qtyMode', 'all', 'Everything in inventory')}${o('qtyMode', 'minus1', 'Fill all −1 (keep 1)')}${o('qtyMode', 'leave', 'All but N (keep N)')}${o('qtyMode', 'pct', 'Percentage')}</select>
         ${cfg.qtyMode === 'leave' ? ` keep <input data-set="leaveQty" value="${cfg.leaveQty}" style="width:45px"> in my inventory` : ''}
         ${cfg.qtyMode === 'pct' ? ` <input data-set="pctQty" value="${cfg.pctQty}" style="width:45px"> % of what I have` : ''}</div>
       <div class="q"><div>Never sell <span class="info" title="Items here are never added to your bazaar by the script.">ⓘ</span></div>
@@ -1465,7 +1470,7 @@
       case 'view': cfg.view = el.dataset.v; save('cfg', cfg); openCard = null; return render();
       case 'settings': if (tab === 'set') tab = lastTab || 'items'; else { if (tab !== 'key') lastTab = tab; tab = 'set'; } return render();
       case 'apply': return actApply(false);
-      case 'max': { const it = items[id]; const n = (it.bzQty || 0) + (it.inv || 0); if (n > 0) P(it).qty = n; persist(); return render(); }
+      case 'max': { const it = items[id]; const n = it.inv || 0; if (n > 0) P(it).add = n; persist(); return render(); }
       case 'lowfix': { for (const it of lowState.items) { const f = floorOf(it); if (f) setPlanPrice(it, f, true); } lowState = null; persist(); render(); return actApply(true); }
       case 'lowgo': lowState = null; render(); return actApply(true);
       case 'lowcancel': lowState = null; return render();

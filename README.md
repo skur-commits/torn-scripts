@@ -14,7 +14,7 @@ A Tampermonkey userscript that gives you a full overview of your bazaar, suggest
 3. Your bazaar loads into **🏪 Bazaar list**. Everything you have ever had in your bazaar stays in the list – also when it is sold out (0). Add new items under **➕ Add from inventory** (Scan now, filter by category, sort by name / amount / value).
 
 ## Simple and Advanced
-- **Simple** (default): only the main numbers – In bazaar, Inv, Price, New price (with the suggestion as a blue ⇐ button), Refill to and Status. On a phone the status is a coloured dot.
+- **Simple** (default): only the main numbers – In bazaar, Inv, Price, New price (with the suggestion as a blue ⇐ button), Add from inv and Status. On a phone the status is a coloured dot.
 - **Advanced**: also Lowest Item Market, Lowest / Avg bazaar, Market and Suggested.
 
 ## Buttons
@@ -23,7 +23,7 @@ A Tampermonkey userscript that gives you a full overview of your bazaar, suggest
 | ▶ Apply (N) | **One-click (0.4.0, default):** one click sends your new prices and removals straight to Torn (the same request as Torn's SAVE CHANGES); if there are new items, the panel then shows **▶ Add N items ($X)** – one more click adds them (the same request as Torn's CONFIRM). Works from any Torn page; Torn's answer is shown in the panel. 📦 Fill all and 💲 Adjust all prices only change amounts and prices in Shopkeeper's list – on every page – and nothing changes in Torn until you press ▶ Apply. (If you type something into Torn's own Manage / Add form yourself, Apply sends that too.) Open/Closed still uses the Personalize page. Settings → Advanced → *One-click Apply* off = the old way: Apply opens Manage / Add items / Personalize and you press Torn's buttons (or the big green button in the panel). Not possible while traveling – your changes are kept |
 | 📦 Fill all | Refill all items in your list (amount from Settings: Everything in inventory / All −1 / All but N / %). Items where a shop pays more are skipped |
 | 💲 Adjust all prices | Suggested price on all items – also empty ones, so the refill is priced too (your own prices are never touched) |
-| Refill to + Max | How many you want in your bazaar **in total**. Max = everything you have. «+N» shows how many will be added |
+| Add from inv + Max | **0.4.3:** how many to move from your inventory to the bazaar («5 of 54»). Max = everything in your inventory. *In bazaar* shows what happens on Apply, e.g. **1 → 6**. After Apply the field is empty again; «none in inv» when your inventory has none. Plans from older versions («refill to N in total») are converted automatically |
 | 🔓 / 🔒 | Open or close your bazaar (Personalize page) |
 | ⚙ (per item) | Own price strategy, **fixed price** (📌 – always this price, e.g. Beer = $1,000) and floor for one item, Reset to default, Remove item |
 | ✕ (Advanced) | Empty item: removed from the list at once. Item for sale: asks, then removes it from your bazaar and the list |
