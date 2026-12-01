@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.11
+// @version      0.1.12
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.11';
+  const VERSION = '0.1.12';
 
   /* =====================================================================
    *  STORAGE
@@ -357,6 +357,13 @@
   }
   function lockReason(st) {
     if (st.id === 'xan' && cdNow('drug') > 0) return `Drug cooldown ${hm(cdNow('drug'))}`;
+    // 0.1.12: job points give happy over your max, which is lost at the next quarter-hour tick – only unlock them when the
+    // rest of the jump (candy/eDVD and Ecstasy) can follow straight after
+    if (st.id === 'perk') {
+      if (cdNow('drug') > 0) return `Drug cooldown ${hm(cdNow('drug'))} – use job points right before the jump (happy over max is lost at the tick)`;
+      const sweets = cfg.jump === 'edvd' ? cfg.edvd > 0 && !used('dvd') : cfg.candy > 0 && !used('candy');
+      if (sweets && cdNow('booster') > 0) return `Booster cooldown ${hm(cdNow('booster'))} – use job points when the candy unlocks`;
+    }
     if (st.id === 'ecs' && cdNow('drug') > 0) return `Drug cooldown ${hm(cdNow('drug'))} – Ecstasy can't be taken yet`;
     if (['candy', 'dvd'].includes(st.id) && !used(st.id) && cdNow('booster') > 0) return `Booster cooldown ${hm(cdNow('booster'))} – ${st.id === 'dvd' ? 'eDVD' : 'candy'} unlocks at 0 (full ${st.of})`;
     if (['candy', 'dvd', 'fdvd'].includes(st.id) && cdNow('booster') > 86400) return 'Booster cooldown over 24h – wait';
