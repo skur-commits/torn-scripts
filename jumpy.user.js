@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.13
+// @version      0.1.14
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.13';
+  const VERSION = '0.1.14';
 
   /* =====================================================================
    *  STORAGE
@@ -30,6 +30,8 @@
     co: 'none', stars: 1, coAuto: true, jp: 0, spec: 'auto', vor: 0, book: false, wdd: false,
     lastStat: '' };                 // lastStat: the stat you trained most in your last jump (tie-break)
   let cfg = Object.assign({}, DEF, load('cfg', {}));
+  if (typeof cfg.book !== 'string') cfg.book = cfg.book ? 'diabetes' : 'none';   // 0.1.14: the book is a choice (one book at a time in Torn)
+  const BOOKS = { none: 'No book', diabetes: '«Yes Please Diabetes» – candy ×2', gethard: '«Get Hard or Go Home» – +20 % gym gains' };
   const saveCfg = () => save('cfg', cfg);
 
   // TornPDA: detected automatically; PDA replaces the placeholder with the user's own key
@@ -95,7 +97,7 @@
   const has = k => co().pv.some(p => p.k === k && cfg.stars >= p.s);
   const hasGamer = () => has('gamer'), hasGoal = () => has('goal');
   const boostF = () => has('cd25') ? 0.75 : has('cd10') ? 0.9 : 1;          // booster cooldown factor
-  const candyMult = () => (1 + (cfg.vor || 0) / 100 + (has('absorb') ? 0.1 : 0)) * (cfg.book ? 2 : 1) * (cfg.wdd ? 3 : 1);
+  const candyMult = () => (1 + (cfg.vor || 0) / 100 + (has('absorb') ? 0.1 : 0)) * (cfg.book === 'diabetes' ? 2 : 1) * (cfg.wdd ? 3 : 1);
   const CN = () => (CANDY[cfg.ctype] || CANDY.kiss)[0];
   const candyH = () => Math.round((CANDY[cfg.ctype] || CANDY.kiss)[1] * candyMult()), dvdH = () => has('indecent') ? 5000 : 2500;
   const maxCandy = () => Math.floor(1440 / (30 * boostF())) + 1, maxDvd = () => Math.floor(1440 / (360 * boostF())) + 1;   // one item may take you over 24h
@@ -253,7 +255,7 @@
     return { t, steps, target, totalE, conE, stackE, base, nC, nD };
   }
   // Vladar's gym formula (Torn Wiki), calibrated ×1.045
-  const gainPer10 = (S0, H, dots) => (has('regime') ? 1.03 : 1) * 1.045 * dots * 10 * ((3.480061e-7 * Math.log(H + 250) + 3.091619e-6) * S0 + 6.827752e-5 * (H + 250) - 0.0301432);
+  const gainPer10 = (S0, H, dots) => (cfg.book === 'gethard' ? 1.2 : 1) * (has('regime') ? 1.03 : 1) * 1.045 * dots * 10 * ((3.480061e-7 * Math.log(H + 250) + 3.091619e-6) * S0 + 6.827752e-5 * (H + 250) - 0.0301432);
   // gain if all gym energy goes into one stat – per stat; null = this gym can't train it
   function expGainFor(P, stat, dots) {
     if (!(dots > 0)) return null;
@@ -683,7 +685,7 @@
     const EG = expGains(P), AB = { strength: 'STR', defense: 'DEF', speed: 'SPD', dexterity: 'DEX' };
     h += `<div class="stats">
       <div class="st"><div class="k">Energy</div><div class="n">${fmt(E())} <small>/ ${fmt(D ? D.emax : 0)}</small></div></div>
-      <div class="st"><div class="k" title="If all gym energy in this jump goes into that one stat">Expected gain${gymNow() ? ` · ${esc(gymNow().name)}` : ''}</div>${EG ? `<div class="eg">${Object.keys(AB).map(k => `<span><small>${AB[k]}</small> ${EG[k] == null ? '–' : EG[k] ? '+' + fmt(EG[k]) : '…'}</span>`).join('')}</div>` : '<div class="n">–</div>'}</div>
+      <div class="st"><div class="k" title="If all gym energy in this jump goes into that one stat">Expected gain${gymNow() ? ` · ${esc(gymNow().name)}` : ''}${cfg.book === 'gethard' ? ' · 📕 +20 %' : ''}</div>${EG ? `<div class="eg">${Object.keys(AB).map(k => `<span><small>${AB[k]}</small> ${EG[k] == null ? '–' : EG[k] ? '+' + fmt(EG[k]) : '…'}</span>`).join('')}</div>` : '<div class="n">–</div>'}</div>
       <div class="st hp"><div class="k">Happy ${J.ok && J.ok.ecs ? '(Ecstasy taken)' : '→ target before Ecstasy'}<span class="tick ${hot ? 'hot' : 'ok'}" id="jpy-tick" title="Happy above your max drops back at the next quarter-hour tick">⏱ ${mmss(toTick())} to tick</span></div>
         <div class="n">${fmt(D ? D.happy : 0)} <small>${J.ok && J.ok.ecs ? '' : '/ ' + fmt(P.target)}</small></div><div class="meter"><i style="width:${pct}%"></i></div></div>
       <div class="cd"><div class="st"><div class="k">Drug cooldown</div><div class="n" style="color:${cdNow('drug') ? '#e06666' : '#93c47d'}">${hm(cdNow('drug'))}</div></div>
@@ -750,13 +752,13 @@
       <label>eDVD per jump ${sel('edvd', [...new Set([3, 4, 5, maxDvd()])], cfg.edvd)}</label>
       <label>Candy type <select data-c="ctype">${Object.entries(CANDY).map(([k, v]) => `<option value="${k}" ${cfg.ctype === k ? 'selected' : ''}>${v[0]} (+${v[1]})</option>`).join('')}</select> <span class="hint">gives +${candyH()} each</span></label>
       <label><input type="checkbox" data-c="refill" ${cfg.refill ? 'checked' : ''}> Energy refill (30 points) after the first training</label>
+      <label>Book I'm reading <select data-c="book">${Object.entries(BOOKS).map(([k, v]) => `<option value="${k}" ${cfg.book === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">lasts 31 days – set back to «No book» when it ends</span></label>
       <hr><label>My job <select data-c="co">${Object.entries(COS).map(([k, v]) => `<option value="${k}" ${cfg.co === k ? 'selected' : ''}>${v.n}</option>`).join('')}</select>
         ${cfg.co !== 'none' ? `★ ${sel('stars', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cfg.stars)}` : ''}</label>
       <label><input type="checkbox" data-c="coAuto" ${cfg.coAuto ? 'checked' : ''}> Read job and stars from the API${D && D.jobName ? ` <span class="hint">(${esc(D.jobName)})</span>` : ''}</label>
       <div><b>What this gives your jumps</b><ul>${j.sp.map(x => cfg.stars >= x.s ? `<li>${x.n}: +${fmt(x.h)} happy per ${x.c} JP</li>` : `<li class="hint">${x.n} needs ${x.s}★</li>`).join('')}${j.pv.map(x => cfg.stars >= x.s ? `<li>${x.t}</li>` : `<li class="hint">${x.t.split(':')[0]} needs ${x.s}★</li>`).join('')}${!j.sp.length && !j.pv.length ? '<li class="hint">Nothing that helps a happy jump.</li>' : ''}</ul></div>
       <details class="adv"><summary>Advanced</summary>
         <label>Faction Voracity ${sel('vor', [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50], cfg.vor)} % <span class="hint">candy happy</span></label>
-        <label><input type="checkbox" data-c="book" ${cfg.book ? 'checked' : ''}> Reading «Yes Please Diabetes» (candy ×2)</label>
         <label><input type="checkbox" data-c="wdd" ${cfg.wdd ? 'checked' : ''}> World Diabetes Day (candy ×3)</label>
         <label><input type="checkbox" data-c="fin" ${cfg.fin ? 'checked' : ''}> End candy with 1 eDVD (+${fmt(dvdH())} happy)</label></details>
       <button class="act go" data-a="set" style="justify-self:start">✓ Done – back to the jump</button></div>`;

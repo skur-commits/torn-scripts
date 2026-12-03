@@ -75,6 +75,7 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
+- **0.1.14:** Settings: «Book I'm reading» – No book, «Yes Please Diabetes» (candy ×2) or «Get Hard or Go Home» (+20 % gym gains in the expected gain). Replaces the old diabetes checkbox (an old tick is kept).
 - **0.1.13:** TornPDA: the sidebar there can stay as it was when the page opened – Jumpy now only uses sidebar numbers that change, so happy no longer falls back to an old value in the middle of the console step.
 - **0.1.12:** ⭐ Job points are locked until drug cooldown is 0 (and booster 0 when candy/eDVD is planned) – their happy goes over your max and would be lost at the next tick if you used them early.
 - **0.1.11:** Energy and happy are read live from Torn's sidebar (the API can be ~30 s behind). Several Torn tabs share one jump without wiping each other's counts – *Jump complete* keeps every console use and job point. Job points no longer drop to 0 in the plan after you spend them.
