@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.12
+// @version      0.1.13
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.12';
+  const VERSION = '0.1.13';
 
   /* =====================================================================
    *  STORAGE
@@ -207,11 +207,16 @@
     const m = el && el.textContent.replace(/,/g, '').match(/(\d+)\s*\/\s*(\d+)/);
     return m ? { v: +m[1], max: +m[2] } : null;
   }
+  // 0.1.13: only a sidebar value that CHANGES is used. In TornPDA the sidebar can stay as it was when the page opened,
+  // and that old number must never overwrite newer numbers from Torn's item answers or the API (happy fell back to ~5k on 03.12).
+  const PAGE_T = Date.now(); let side = null;
   function liveBars() {
     if (!D) return false;
     const e = sideBar('barEnergy', 'energy'), h = sideBar('barHappy', 'happy'); let ch = false;
-    if (e && (e.v !== D.e || e.max !== D.emax)) { D.e = e.v; D.emax = e.max || D.emax; ch = true; }
-    if (h && (h.v !== D.happy || h.max !== D.hmax)) { D.happy = h.v; D.hmax = h.max || D.hmax; ch = true; }
+    const first = !side; const prev = side || {}; side = { e: e && e.v, h: h && h.v };
+    const fresh = first ? (D.t || 0) < PAGE_T : false;            // first look: only if our data is older than this page
+    if (e && (fresh || e.v !== prev.e) && (e.v !== D.e || e.max !== D.emax)) { D.e = e.v; D.emax = e.max || D.emax; ch = true; }
+    if (h && (fresh || h.v !== prev.h) && (h.v !== D.happy || h.max !== D.hmax)) { D.happy = h.v; D.hmax = h.max || D.hmax; ch = true; }
     return ch;
   }
   // 0.1.7: how many candy / eDVD fit in the booster cooldown right now (you can use one while it is 24h or less).
