@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.14
+// @version      0.1.15
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.14';
+  const VERSION = '0.1.15';
 
   /* =====================================================================
    *  STORAGE
@@ -302,7 +302,7 @@
     // candy + console can triple it between two reads (that wrongly closed the console step on 28.11).
     if (!J.ok.ecs && J.ok.xan && J.drugFree && D.drug > 0 && J.preEcs && D.happy >= J.preEcs * 1.6) { J.ok.ecs = true; J.ecsHappy = D.happy; }
     if (!J.ok.ecs) { if (J.ok.xan && !(D.drug > 0)) J.drugFree = true; J.preEcs = D.happy; J.ePre = D.e; J.ptsPre = D.points; }
-    else if (J.eEcs == null) J.eEcs = J.ePre != null ? J.ePre : D.e;
+    else if (J.eEcs == null) { J.eEcs = J.ePre != null ? J.ePre : D.e; if (D.ps && D.ps.ref != null) J.refBase = D.ps.ref; }   // 0.1.15: refill counter from the moment Ecstasy is in
     if (J.ok.ecs) { for (const x of P.steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; } if (J.nC == null) J.nC = J.used.candy || 0; }   // Ecstasy taken = everything before it is over
     if (J.ok.ecs && !J.ecsHappy && J.preEcs && D.happy >= J.preEcs * 1.5) J.ecsHappy = D.happy;
     if (J.ok.ecs && D.e < 10) J.ok.gym = true;
@@ -310,7 +310,9 @@
     if (J.ok.ecs && !J.ok.ref) {
       if (J.eMin == null || D.e < J.eMin) J.eMin = D.e;
       const pts0 = J.ptsGym ?? J.ptsPre;
-      if (d('ref') >= 1 || (pts0 != null && D.points <= pts0 - 30) || D.e >= J.eMin + 100) { J.ok.ref = true; J.ok.gym = true; }
+      // 0.1.15: count only refills AFTER Ecstasy – a refill earlier in the day (or a stale start snapshot) closed the refill + gym steps right after gym 1 on 10.12
+      const refN = J.refBase != null && D.ps && D.ps.ref != null ? D.ps.ref - J.refBase : 0;
+      if (refN >= 1 || (pts0 != null && D.points <= pts0 - 30) || D.e >= J.eMin + 100) { J.ok.ref = true; J.ok.gym = true; }
     }
     if (J.ok.gym && J.ptsGym == null) J.ptsGym = D.points;
     if (J.ok.ref && D.e < 10 && J.refE) J.ok.gym2 = true;
