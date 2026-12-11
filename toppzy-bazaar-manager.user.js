@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Toppzy Manager
 // @namespace    toppzy.torn
-// @version      0.4.3
+// @version      0.4.4
 // @description  Shopkeeper – bazaar manager for Torn: overview of everything in your bazaar (also sold-out items), price suggestions from the Item Market and bazaars (bazaar prices via weav3r.dev), a safety floor you choose (% of market value, shop price, price paid abroad), fixed prices per item, and changes you can prepare anywhere – even while flying. One click = one action: the script only fills fields, you always press Torn's own buttons.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.4.3';
+  const VERSION = '0.4.4';
 
   /* =====================================================================
    *  SETTINGS
@@ -96,6 +96,7 @@
   for (const id in items) { const c = items[id].custom; if (c && c.name === 'profit' && c.priceSource === 'market') Object.assign(c, PRESETS.profit); }   // 0.3.8
   let prices = load('prices', {});        // id -> {t, imList, bzList, bzAvg, mv, bzOk}
   let abroad = load('abroad', {});        // id -> {cost, t}
+  if (load('abroadFix', '') !== '0.4.4') { abroad = {}; save('abroad', abroad); save('abroadFix', '0.4.4'); }   // 0.4.4: old capture could store a wrong price (e.g. 640k on Whale Meat) – start fresh
   let bazaar = load('bazaar', { open: null, t: 0 });
   let planBazaar = load('planBazaar', null);   // 'open' | 'close' | null
   let flow = load('flow', null);              // {steps:[...], i}
@@ -258,7 +259,7 @@
     const pct = +cfg.safetyPct || 0, mv = mvOf(it);
     if (pct && mv && !isUnique(it)) c.push({ v: Math.round(mv * pct / 100), why: `${pct} % of market` });
     if (shopOf(it)) c.push({ v: shopOf(it), why: 'shop price' });
-    if (abroad[it.id] && abroad[it.id].cost) c.push({ v: abroad[it.id].cost, why: 'bought abroad' });
+    if (abroad[it.id] && abroad[it.id].cost && !(mv && abroad[it.id].cost > mv * 3)) c.push({ v: abroad[it.id].cost, why: 'bought abroad' });   // 0.4.4: ignore implausible abroad prices
     return c.reduce((a, b) => b.v > a.v ? b : a, { v: 0, why: '' });
   }
   const floorOf = it => floorInfo(it).v;
@@ -532,13 +533,21 @@
     const onTravel = /sid=travel/.test(location.href) || (/\/index\.php/.test(location.pathname) && /in stock/i.test((document.querySelector('#mainContainer, .content-wrapper') || document.body).innerText || ''));
     if (!onTravel) return;
     let n = 0;
+    const itemImgs = el => el.querySelectorAll('img[src*="/images/items/"]').length;
+    const hasBuy = el => [...el.querySelectorAll('button, input[type=submit], a')].some(b => /^\s*buy\b/i.test(b.textContent || b.value || ''));
     document.querySelectorAll('img[src*="/images/items/"]').forEach(img => {
       if (img.closest('#tbm')) return;
+      if (img.closest('[class*="nventory"], [id*="nventory"]')) return;          // 0.4.4: items you carry, not shop stock
       const id = (img.getAttribute('src').match(/items\/(\d+)\//) || [])[1]; if (!id) return;
-      let row = img;
-      for (let i = 0; i < 6 && row && !(/\$\s?[\d,]+/.test(row.innerText || '') && /buy/i.test(row.innerText || '')); i++) row = row.parentElement;
-      if (!row || !/buy/i.test(row.innerText || '') || !/stock|in stock|cost/i.test(row.innerText || '')) return;
-      const cost = num(((row.innerText || '').match(/\$\s?([\d,]{1,})/) || [])[1]);
+      // 0.4.4: the shop row = the smallest parent with a Buy button; it must hold this one item only
+      let row = img.parentElement;
+      for (let i = 0; i < 6 && row && !hasBuy(row); i++) row = row.parentElement;
+      if (!row || !hasBuy(row) || itemImgs(row) !== 1) return;
+      const txt = row.innerText || '';
+      if (!/stock|cost/i.test(txt)) return;
+      const m = txt.match(/\$\s?([\d,]+)/g) || [];
+      if (m.length !== 1) return;                                                 // one price per row, else unsure → skip
+      const cost = num(m[0].replace(/[^\d,]/g, ''));
       if (cost > 0) { abroad[id] = { cost, t: Date.now() }; n++; }
     });
     if (n) save('abroad', abroad);
@@ -1450,6 +1459,7 @@
       <div class="danger"><h4>Danger zone</h4>
         <button data-a="resetall" class="r">Reset all items to default (${customCount})</button>
         <button data-a="clearlist" class="r">Clear item list</button>
+        <button data-a="clearabroad" class="r" title="Forget all prices remembered from abroad shops (they are read again on your next trip)">Clear abroad prices (${Object.keys(abroad).length})</button>
         <div class="hint" style="margin-top:4px">The script only fills fields. You always press Save changes / Add to bazaar / change details yourself.</div></div>
     </div>`;
   }
@@ -1488,6 +1498,7 @@
       case 'remove': return actRemove(id);
       case 'resetitem': { const it = items[id]; if (confirm(`Reset ${it.name} to default settings?`)) { it.custom = null; it.floor = null; it.fixed = null; persist(); render(); } return; }
       case 'resetall': { const n = Object.values(items).filter(t => t.custom || t.floor != null || t.fixed > 0).length; if (!n) return toast('No items have their own settings.'); if (confirm(`Reset ${n} items with custom settings (incl. fixed prices) to default?`)) { for (const t of Object.values(items)) { t.custom = null; t.floor = null; t.fixed = null; } persist(); render(); } return; }
+      case 'clearabroad': if (confirm('Forget all prices remembered from abroad shops?')) { abroad = {}; save('abroad', abroad); render(); toast('Abroad prices cleared.'); } return;
       case 'clearlist': if (confirm('Clear the whole item list? (Your bazaar in Torn is not changed.)')) { items = {}; prices = {}; persist(); render(); } return;
       case 'preset': { const p = el.dataset.p; cfg.preset = p; if (PRESETS[p]) Object.assign(cfg, PRESETS[p]); save('cfg', cfg); savedTick(); return render(); }
       case 'neveradd': { const inp = document.getElementById('tbm-never'); const v = (inp && inp.value || '').trim(); if (v && !isNever(v)) { cfg.neverSell.push(v); save('cfg', cfg); savedTick(); render(); } return; }
