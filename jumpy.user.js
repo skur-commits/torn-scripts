@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.15
+// @version      0.1.16
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.15';
+  const VERSION = '0.1.16';
 
   /* =====================================================================
    *  STORAGE
@@ -28,7 +28,7 @@
 
   const DEF = { jump: 'console', xan: 3, candy: 48, edvd: 5, ctype: 'kiss', refill: true, fin: false,
     co: 'none', stars: 1, coAuto: true, jp: 0, spec: 'auto', vor: 0, book: false, wdd: false,
-    lastStat: '' };                 // lastStat: the stat you trained most in your last jump (tie-break)
+    lastStat: '', stat: 'auto' };   // 0.1.16 stat: the stat you jump – 'auto' = your lowest stat this gym can train                 // lastStat: the stat you trained most in your last jump (tie-break)
   let cfg = Object.assign({}, DEF, load('cfg', {}));
   if (typeof cfg.book !== 'string') cfg.book = cfg.book ? 'diabetes' : 'none';   // 0.1.14: the book is a choice (one book at a time in Torn)
   const BOOKS = { none: 'No book', diabetes: '«Yes Please Diabetes» – candy ×2', gethard: '«Get Hard or Go Home» – +20 % gym gains' };
@@ -229,17 +229,46 @@
     return cdNow('booster');
   }
   const fitN = per => { const b = boosterBase(), step = per * boostF(); return b > 86400 ? 0 : Math.floor((86400 - b) / step) + 1; };
+  // 0.1.16: the stat this jump trains – your choice, or 'auto' = the lowest stat the active gym can train
+  function jumpStat() {
+    const G = gymNow(); if (!G) return null;
+    let k = cfg.stat;
+    if (!k || k === 'auto' || !(G.g[k] > 0)) { const st = (D && D.stats) || {}; k = Object.keys(STATS).filter(x => G.g[x] > 0).sort((a, b) => (st[a] || 0) - (st[b] || 0))[0]; }
+    return k ? { stat: k, dots: G.g[k] || 0 } : null;
+  }
+  // gain from training `trainE` energy at start happy `h` (same model as Expected gain)
+  function simGain(stat, dots, trainE, h) {
+    let sp = D && D.stats ? D.stats[stat] || 0 : 0, g = 0; if (!sp || !(dots > 0)) return 0;
+    for (let i = 0; i < Math.floor(trainE / 10); i++) { const x = gainPer10(sp, h, dots); g += x; sp += x; h = Math.max(0, h - (hasGoal() ? 2.5 : 5)); }
+    return g;
+  }
+  // 0.1.16: console energy that gives the biggest gain for THIS stack and THIS stat – low stats want more console, high stats less
+  let conMemo = { k: '', v: null };
+  function bestConE(stackE, totalE, pre, hpE) {
+    const js = jumpStat(); if (!js || !(js.dots > 0) || !(D && D.stats && D.stats[js.stat])) return null;
+    const k = [stackE, totalE, pre, hpE, js.stat, js.dots, Math.round(D.stats[js.stat] / 500), cfg.book].join('|');
+    if (conMemo.k === k) return conMemo.v;
+    let best = -1, bx = 0;
+    for (let x = 0; x <= stackE; x += 25) {
+      const tgt = Math.min(Math.floor(HMAX / 2), pre + x * hpE), g = simGain(js.stat, js.dots, totalE - x, Math.min(HMAX, tgt * 2));
+      if (g > best) { best = g; bx = x; }
+    }
+    conMemo = { k, v: { conE: bx, stat: js.stat } }; return conMemo.v;
+  }
   function plan() {
     const t = cfg.jump, emax = D ? D.emax : 150, base = D && D.hmax ? D.hmax : 0;
     const runX = J && J.phase !== 'idle' && J.phase !== 'done' && J.ok && J.ok.xan && J.eTop;
     const stackE = runX ? Math.min(CAP, J.eTop) : Math.min(CAP, Math.max(E(), cfg.xan * 250 + emax));   // 0.1.10: after the Xanax step, plan with the energy you really have
     const totalE = stackE + (cfg.refill ? emax : 0);
-    const conE = t === 'console' ? Math.round(totalE * (hasGamer() ? 0.41 : 0.30) / 5) * 5 : 0;   // best share (Vladar's gym formula)
     const JP = jobPlan();
     const run = J && J.phase !== 'idle' && J.phase !== 'done';
     const nC = cfg.candy, nD = cfg.edvd, fin = cfg.fin ? 1 : 0;
     const items = t === 'edvd' ? nD * dvdH() : nC * candyH() + fin * dvdH();
-    const target = Math.min(Math.floor(HMAX / 2), base + items + JP.h + conE * (hasGamer() ? 40 : 20));
+    const hpE = hasGamer() ? 40 : 20;
+    // console: the best amount for your real stack and the stat you jump (0.1.16); without stats/gym: Vladar's fixed share
+    const opt = t === 'console' ? bestConE(stackE, totalE, base + items + JP.h, hpE) : null;
+    const conE = t !== 'console' ? 0 : opt ? opt.conE : Math.round(totalE * (hasGamer() ? 0.41 : 0.30) / 5) * 5;
+    const target = Math.min(Math.floor(HMAX / 2), base + items + JP.h + conE * hpE);
     const steps = [];
     steps.push({ id: 'xan', nm: 'Xanax', of: cfg.xan, btn: '💊 USE XANAX', item: 'Xanax' });
     if (JP.used.length) steps.push({ id: 'perk', nm: `Job special: ${JP.used.join(' + ')}`, sub: `${J && J.phase !== 'idle' && J.jp != null ? J.jp : cfg.jp} JP → +${fmt(JP.h)} happy`, of: 1, btn: '⭐ USE JOB POINTS', act: 'perk' });
@@ -248,11 +277,11 @@
       if (nC) steps.push({ id: 'candy', nm: `${CN()} (+${candyH()})`, of: nC,  btn: '🍬 EAT CANDY', item: CN() });
       if (fin) steps.push({ id: 'fdvd', nm: `Erotic DVD finisher (+${fmt(dvdH())})`, of: 1, btn: '📀 USE eDVD', item: 'Erotic DVD' });
     }
-    if (t === 'console') steps.push({ id: 'con', nm: 'Game Console – Hardcore (5E)', of: Math.round(conE / 5), btn: '🎮 USE CONSOLE', item: 'Game Console', approx: true });
+    if (t === 'console') steps.push({ id: 'con', nm: `Game Console – Hardcore (5E)${opt ? ` · best for ${STATS[opt.stat]}` : ''}`, of: Math.round(conE / 5), btn: '🎮 USE CONSOLE', item: 'Game Console', approx: true });
     steps.push({ id: 'ecs', nm: 'Ecstasy', of: 1, btn: '💊 TAKE ECSTASY', item: 'Ecstasy' });
     steps.push({ id: 'gym', nm: 'Gym – train all', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' });
     if (cfg.refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push({ id: 'gym2', nm: 'Gym – train refill', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' }); }
-    return { t, steps, target, totalE, conE, stackE, base, nC, nD };
+    return { t, steps, target, totalE, conE, stackE, base, nC, nD, stat: opt ? opt.stat : null };
   }
   // Vladar's gym formula (Torn Wiki), calibrated ×1.045
   const gainPer10 = (S0, H, dots) => (cfg.book === 'gethard' ? 1.2 : 1) * (has('regime') ? 1.03 : 1) * 1.045 * dots * 10 * ((3.480061e-7 * Math.log(H + 250) + 3.091619e-6) * S0 + 6.827752e-5 * (H + 250) - 0.0301432);
@@ -687,7 +716,7 @@
     const EG = expGains(P), AB = { strength: 'STR', defense: 'DEF', speed: 'SPD', dexterity: 'DEX' };
     h += `<div class="stats">
       <div class="st"><div class="k">Energy</div><div class="n">${fmt(E())} <small>/ ${fmt(D ? D.emax : 0)}</small></div></div>
-      <div class="st"><div class="k" title="If all gym energy in this jump goes into that one stat">Expected gain${gymNow() ? ` · ${esc(gymNow().name)}` : ''}${cfg.book === 'gethard' ? ' · 📕 +20 %' : ''}</div>${EG ? `<div class="eg">${Object.keys(AB).map(k => `<span><small>${AB[k]}</small> ${EG[k] == null ? '–' : EG[k] ? '+' + fmt(EG[k]) : '…'}</span>`).join('')}</div>` : '<div class="n">–</div>'}</div>
+      <div class="st"><div class="k" title="If all gym energy in this jump goes into that one stat">Expected gain${gymNow() ? ` · ${esc(gymNow().name)}` : ''}${cfg.book === 'gethard' ? ' · 📕 +20 %' : ''}</div>${EG ? `<div class="eg">${Object.keys(AB).map(k => `<span${P.stat === k ? ' style="color:#f1c232;font-weight:700" title="The stat this jump plans for"' : ''}><small>${P.stat === k ? '★ ' : ''}${AB[k]}</small> ${EG[k] == null ? '–' : EG[k] ? '+' + fmt(EG[k]) : '…'}</span>`).join('')}</div>` : '<div class="n">–</div>'}</div>
       <div class="st hp"><div class="k">Happy ${J.ok && J.ok.ecs ? '(Ecstasy taken)' : '→ target before Ecstasy'}<span class="tick ${hot ? 'hot' : 'ok'}" id="jpy-tick" title="Happy above your max drops back at the next quarter-hour tick">⏱ ${mmss(toTick())} to tick</span></div>
         <div class="n">${fmt(D ? D.happy : 0)} <small>${J.ok && J.ok.ecs ? '' : '/ ' + fmt(P.target)}</small></div><div class="meter"><i style="width:${pct}%"></i></div></div>
       <div class="cd"><div class="st"><div class="k">Drug cooldown</div><div class="n" style="color:${cdNow('drug') ? '#e06666' : '#93c47d'}">${hm(cdNow('drug'))}</div></div>
@@ -754,6 +783,7 @@
       <label>eDVD per jump ${sel('edvd', [...new Set([3, 4, 5, maxDvd()])], cfg.edvd)}</label>
       <label>Candy type <select data-c="ctype">${Object.entries(CANDY).map(([k, v]) => `<option value="${k}" ${cfg.ctype === k ? 'selected' : ''}>${v[0]} (+${v[1]})</option>`).join('')}</select> <span class="hint">gives +${candyH()} each</span></label>
       <label><input type="checkbox" data-c="refill" ${cfg.refill ? 'checked' : ''}> Energy refill (30 points) after the first training</label>
+      <label>Stat I'm jumping <select data-c="stat">${[['auto', 'Auto – my lowest stat this gym can train'], ...Object.entries(STATS)].map(([k, v]) => `<option value="${k}" ${cfg.stat === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">sets how many console uses are best – low stats want more console, high stats less</span></label>
       <label>Book I'm reading <select data-c="book">${Object.entries(BOOKS).map(([k, v]) => `<option value="${k}" ${cfg.book === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">lasts 31 days – set back to «No book» when it ends</span></label>
       <hr><label>My job <select data-c="co">${Object.entries(COS).map(([k, v]) => `<option value="${k}" ${cfg.co === k ? 'selected' : ''}>${v.n}</option>`).join('')}</select>
         ${cfg.co !== 'none' ? `★ ${sel('stars', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cfg.stars)}` : ''}</label>

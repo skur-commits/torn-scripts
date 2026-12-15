@@ -75,6 +75,7 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
+- **0.1.16:** Console uses are now worked out for your real stack and the stat you jump: Jumpy tries every amount and picks the one with the biggest gain (low stats want more console, high stats less – e.g. ~90 uses for DEX at 15k, ~70 for SPD at 235k with 900–1,000E + refill). New setting **Stat I'm jumping** (Auto = your lowest stat the gym can train); that stat is marked ★ under Expected gain.
 - **0.1.15:** Fix: the jump closed right after gym 1 (refill and gym 2 were skipped). Jumpy counted a refill from before the jump. Refills now only count from the moment Ecstasy is in.
 - **0.1.14:** Settings: «Book I'm reading» – No book, «Yes Please Diabetes» (candy ×2) or «Get Hard or Go Home» (+20 % gym gains in the expected gain). Replaces the old diabetes checkbox (an old tick is kept).
 - **0.1.13:** TornPDA: the sidebar there can stay as it was when the page opened – Jumpy now only uses sidebar numbers that change, so happy no longer falls back to an old value in the middle of the console step.
