@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.16
+// @version      0.1.17
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -347,7 +347,7 @@
     if (J.ok.ref && D.e < 10 && J.refE) J.ok.gym2 = true;
     if (J.ok.ref && D.e >= 10) J.refE = true;
     const all = P.steps.every(st => stepDone(st));
-    if (all && J.phase !== 'done') { J.phase = 'done'; J.end = { stats: Object.assign({}, D.stats), t: Date.now() }; const d = k => (J.end.stats[k] || 0) - ((J.start.stats || {})[k] || 0); const top = Object.keys(STATS).sort((a, b) => d(b) - d(a))[0]; if (d(top) > 0) { cfg.lastStat = top; saveCfg(); } ui.min = false; saveUi(); [3000, 15000, 45000].forEach(t => setTimeout(() => refresh(false), t)); }
+    if (all && J.phase !== 'done') { J.phase = 'done'; J.end = { stats: Object.assign({}, D.stats), t: Date.now(), settled: false }; const d = k => (J.end.stats[k] || 0) - ((J.start.stats || {})[k] || 0); const top = Object.keys(STATS).sort((a, b) => d(b) - d(a))[0]; if (d(top) > 0) { cfg.lastStat = top; saveCfg(); } ui.min = false; saveUi(); [3000, 15000, 45000, 60000, 90000, 121000].forEach(t => setTimeout(() => refresh(false), t)); }
     saveJ();
   }
   // what the jump used – for the summary (Xanax stacked before the jump is counted from the start energy)
@@ -386,7 +386,15 @@
     } catch (e) { }
     J.prices = pr; saveJ(); render();
   }
-  function lateStats() { if (J.phase === 'done' && J.end && D && D.stats && Date.now() - J.end.t < 120000) { J.end.stats = Object.assign({}, D.stats); saveJ(); } if (J.phase === 'done' && !J.prices) setTimeout(jumpPrices, 0); }
+  function lateStats() {
+    if (J.phase === 'done' && J.end && D && D.stats && Date.now() - J.end.t < 120000) {
+      // 0.1.17: the API can lag the last gym session – keep the result marked "updating" until two reads agree after 50 s (or 2 min passed)
+      const same = JSON.stringify(J.end.stats) === JSON.stringify(D.stats);
+      J.end.stats = Object.assign({}, D.stats);
+      if (!J.end.settled && ((same && Date.now() - J.end.t >= 50000) || Date.now() - J.end.t >= 115000)) J.end.settled = true;
+      saveJ();
+    }
+    if (J.phase === 'done' && J.end && !J.end.settled && Date.now() - J.end.t >= 120000) { J.end.settled = true; saveJ(); } if (J.phase === 'done' && !J.prices) setTimeout(jumpPrices, 0); }
   function stepDone(st) {
     if (J.ok && J.ok[st.id]) return true;
     if (st.id === 'con') return !!(J.ok && J.ok.ecs) || (D && D.happy >= plan().target && J.phase === 'active');
@@ -691,7 +699,7 @@
     const cur = idle || done ? null : P.steps[firstOpen];
     const lab = `<span>⚡ <b>${fmt(E())}</b>E · 😊 <b>${fmt(D ? D.happy : 0)}</b></span>`;
     const s0 = (J.start && J.start.stats) || {}, s1 = (J.end && J.end.stats) || {}, gainK = Object.keys(STATS).filter(k => (s1[k] || 0) > (s0[k] || 0)), gainT = gainK.reduce((t, k) => t + s1[k] - s0[k], 0);
-    const status = done ? `<span style="color:#93c47d">✓ Jump complete${gainT > 0 ? ` · +${fmt(gainT)} ${gainK.length === 1 ? STATS[gainK[0]] : 'stats'}` : ''}</span>`
+    const status = done ? `<span style="color:#93c47d">✓ Jump complete${gainT > 0 ? ` · +${fmt(gainT)} ${gainK.length === 1 ? STATS[gainK[0]] : 'stats'}` : ''}${J.end && J.end.settled === false ? ' ⏳' : ''}</span>`
       : !key ? '<span style="color:#f1c232">Add API key</span>'
       : W.s ? `<span>Next jump <b style="color:#e06666">${hm(W.s)}</b></span>` : '<span>Next jump <b style="color:#93c47d">Ready now</b></span>';
     h += `<div class="mini" data-a="expand" title="Click to open Jumpy">${cur && cur.nav === 'gym' && onGym() ? `${lab}<span style="margin-left:auto;color:#93c47d">🏋 Train here</span><button class="ok" data-a="done" data-id="${cur.id}" title="Mark this step done">✓</button>`
@@ -731,7 +739,7 @@
     if (done) {
       const s0 = (J.start && J.start.stats) || {}, s1 = (J.end && J.end.stats) || {}, gained = Object.keys(STATS).filter(k => (s1[k] || 0) > (s0[k] || 0));
       const total = gained.reduce((t, k) => t + s1[k] - s0[k], 0);
-      h += `<div class="sum" role="status"><h3>✓ Jump complete</h3><div class="big">${total > 0 ? '+' + fmt(total) : '…'} ${gained.length === 1 ? STATS[gained[0]] : 'stats'}</div>
+      h += `<div class="sum" role="status"><h3>✓ Jump complete</h3><div class="big">${total > 0 ? '+' + fmt(total) : '…'} ${gained.length === 1 ? STATS[gained[0]] : 'stats'}${J.end && J.end.settled === false ? ' <span style="font-size:12px;color:#f1c232">⏳ updating…</span>' : ''}</div>${J.end && J.end.settled === false ? '<div class="hint" style="color:#f1c232">Torn\'s API can lag the last gym session – the numbers may still rise. Final in about a minute.</div>' : ''}
         <dl>${gained.map(k => `<dt>${STATS[k]}</dt><dd>${fmt(s0[k])} → ${fmt(s1[k])} (+${fmt(s1[k] - s0[k])})</dd>`).join('')}
         ${(() => { const u = usage(), pr = J.prices || {}; let cost = 0, known = true;
           for (const x of u) { const p = x.item === 'points' ? pr.points : pr[x.item]; if (p) cost += p * x.n * (x.item === 'points' ? 1 : 1); else if (x.item) known = false; }
