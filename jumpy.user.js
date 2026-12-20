@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.17
+// @version      0.1.18
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.16';
+  const VERSION = '0.1.18';
 
   /* =====================================================================
    *  STORAGE
@@ -233,9 +233,17 @@
   function jumpStat() {
     const G = gymNow(); if (!G) return null;
     let k = cfg.stat;
-    if (!k || k === 'auto' || !(G.g[k] > 0)) { const st = (D && D.stats) || {}; k = Object.keys(STATS).filter(x => G.g[x] > 0).sort((a, b) => (st[a] || 0) - (st[b] || 0))[0]; }
+    if (!k || k === 'auto' || k === 'manual' || !(G.g[k] > 0)) { const st = (D && D.stats) || {}; k = Object.keys(STATS).filter(x => G.g[x] > 0).sort((a, b) => (st[a] || 0) - (st[b] || 0))[0]; }
     return k ? { stat: k, dots: G.g[k] || 0 } : null;
   }
+  // 0.1.18: the stat the TRAIN button trains – null = Manual (the button only opens the gym)
+  function trainStat() {
+    if (cfg.stat === 'manual') return null;
+    const G = gymNow();
+    if (cfg.stat && cfg.stat !== 'auto') return { stat: cfg.stat, ok: !!(G && G.g[cfg.stat] > 0) };
+    const j = jumpStat(); return j ? { stat: j.stat, ok: true } : null;
+  }
+  const ePerTrain = () => { const g = ((load('gyms', null) || {}).g || {})[D && D.gym]; return (g && g.e) || 10; };
   // gain from training `trainE` energy at start happy `h` (same model as Expected gain)
   function simGain(stat, dots, trainE, h) {
     let sp = D && D.stats ? D.stats[stat] || 0 : 0, g = 0; if (!sp || !(dots > 0)) return 0;
@@ -279,8 +287,10 @@
     }
     if (t === 'console') steps.push({ id: 'con', nm: `Game Console – Hardcore (5E)${opt ? ` · best for ${STATS[opt.stat]}` : ''}`, of: Math.round(conE / 5), btn: '🎮 USE CONSOLE', item: 'Game Console', approx: true });
     steps.push({ id: 'ecs', nm: 'Ecstasy', of: 1, btn: '💊 TAKE ECSTASY', item: 'Ecstasy' });
-    steps.push({ id: 'gym', nm: 'Gym – train all', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' });
-    if (cfg.refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push({ id: 'gym2', nm: 'Gym – train refill', of: 1, btn: '🏋 GO TO GYM', nav: 'gym' }); }
+    const TS = trainStat(), AB = { strength: 'STR', defense: 'DEF', speed: 'SPD', dexterity: 'DEX' };
+    const gymStep = (id, nm) => TS ? { id, nm: `${nm} – ${STATS[TS.stat]}`, of: 1, btn: `🏋 TRAIN ${AB[TS.stat]} – ALL E`, act: 'train', stat: TS.stat } : { id, nm, of: 1, btn: '🏋 GO TO GYM', nav: 'gym' };
+    steps.push(gymStep('gym', 'Gym – train all'));
+    if (cfg.refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push(gymStep('gym2', 'Gym – train refill')); }
     return { t, steps, target, totalE, conE, stackE, base, nC, nD, stat: opt ? opt.stat : null };
   }
   // Vladar's gym formula (Torn Wiki), calibrated ×1.045
@@ -413,6 +423,11 @@
     if (st.id === 'ecs' && cdNow('drug') > 0) return `Drug cooldown ${hm(cdNow('drug'))} – Ecstasy can't be taken yet`;
     if (['candy', 'dvd'].includes(st.id) && !used(st.id) && cdNow('booster') > 0) return `Booster cooldown ${hm(cdNow('booster'))} – ${st.id === 'dvd' ? 'eDVD' : 'candy'} unlocks at 0 (full ${st.of})`;
     if (['candy', 'dvd', 'fdvd'].includes(st.id) && cdNow('booster') > 86400) return 'Booster cooldown over 24h – wait';
+    if (st.act === 'train') {
+      if (!(J.ok && J.ok.ecs)) return 'Take Ecstasy first – then train';
+      const TS = trainStat(); if (TS && !TS.ok) return `${STATS[TS.stat]} can't be trained in this gym – pick another stat or «Manual» in ⚙️ Settings`;
+      if (D && D.e < ePerTrain()) return `Not enough energy (${ePerTrain()}E per train)`;
+    }
     if (st.id === 'ref' && D && D.points < 30) return 'Not enough points (30)';
     if (st.id === 'ref' && D && D.e >= (D.emax || 150) - 5) return 'Energy is full – train it first, then refill';
     return '';
@@ -474,6 +489,7 @@
     if (lockReason(st)) { say('Checking Torn …'); await refresh(false); const why = lockReason(st); if (why) return say(why, true); }   // 0.1.10: a lock from old data is read again before it stops you
     if (st.act === 'refill') return useRefill();
     if (st.act === 'perk') return useJobPoints();
+    if (st.act === 'train') return useTrain(st);
     if (st.nav) {
       if (st.nav === 'gym') { ui.min = true; saveUi(); }
       if (st.nav === 'gym' && onGym()) { render(); return say('Train with Torn\'s buttons – Jumpy follows your energy.'); }
@@ -532,6 +548,36 @@
     clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1500);
     render();
   }
+  // 0.1.18: one click = one training – the same request Torn's own TRAIN button sends (gym.php?step=train, JSON
+  // {step, stat, repeats}). repeats = all your energy ÷ the gym's energy per train. Nothing is retried by itself.
+  async function useTrain(st) {
+    if (using) return;
+    liveBars();
+    const ept = ePerTrain(), n = Math.floor(E() / ept);
+    if (n < 1) return say(`Not enough energy to train (${ept}E per train).`, true);
+    using = true; say(`Training ${STATS[st.stat]} – ${fmt(n * ept)}E …`);
+    let r, txt = '';
+    try {
+      txt = await (await fetch(`https://www.torn.com/gym.php?step=train&rfcv=${rfc()}`, { method: 'POST', credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: 'train', stat: st.stat, repeats: n }) })).text();
+      r = JSON.parse(txt);
+    } catch (e) { r = null; }
+    using = false;
+    const m = r ? plain(r.gainMessage || r.message || r.text || r.error || '') : '';
+    if (!r || !r.success) { render(); return say(`Training did not go through${m ? ': ' + m.slice(0, 160) : ''}. Press again, or train on Torn's gym page.`, true); }
+    J.ok = J.ok || {}; J.ok[st.id] = true; J.trained = J.trained || {}; J.trained[st.stat] = (J.trained[st.stat] || 0) + (+r.energySpent || n * ept);
+    if (D) {
+      const nv = r.stat && r.stat.newValue != null ? +String(r.stat.newValue).replace(/,/g, '') : NaN;
+      if (!isNaN(nv)) D.stats[st.stat] = nv;
+      const e = r.energy != null ? val(r.energy) : NaN; D.e = !isNaN(e) && typeof r.energy !== 'object' ? e : (r.energy && r.energy.available != null ? +r.energy.available : Math.max(0, D.e - (+r.energySpent || n * ept)));
+      if (st.id === 'gym') J.ptsGym = D.points;
+      save('data', D);
+    }
+    saveJ(); say(m || `${STATS[st.stat]} trained.`);
+    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1500);
+    track(); render();
+  }
   let nowId = '', nowSince = 0;
   // 0.1.10: job special in one click – the same two requests Torn's job page sends (choose special → exchange points)
   async function specialIds() {
@@ -567,7 +613,7 @@
     clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1200);
     render();
   }
-  let armId = '', armT = 0;
+  let armId = '', armT = 0, pressUntil = 0;
   // mark every step before this one as done (skip ahead, ✓)
   function closeBefore(id) {
     J.ok = J.ok || {};
@@ -630,6 +676,12 @@
   #jpy .tl{display:flex;justify-content:space-between;gap:4px;font-size:12px;color:#ccc}#jpy .tl b{font-size:12px}
   #jpy .tick{float:right;font-size:12px;font-weight:bold}#jpy .tick.ok{color:#93c47d}#jpy .tick.hot{color:#e06666}
   #jpy .startbar{padding:0 9px 8px;display:grid;gap:5px}
+  #jpy .jt{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px 0;color:#ccc}#jpy .jt button{padding:2px 8px;font-size:12px}
+  #jpy .nowbox{margin:0 9px 8px;padding:8px;border:1px solid #6aa84f;background:#232a1f;border-radius:6px;display:grid;gap:6px}
+  #jpy .nowbox .pr{font-size:12px;color:#bbb}#jpy .nowbox .pr b{color:#fff}
+  #jpy .nowbox .row{display:flex;gap:6px}#jpy .nowbox .act.big{flex:1;min-height:52px;font-size:16px}
+  #jpy details.all{margin:0 9px 6px}#jpy details.all summary{cursor:pointer;color:#999;font-size:12px;padding:3px 0}
+  #jpy .act.cool{opacity:.6}
   #jpy .act{min-width:140px;min-height:40px;font-weight:bold;border-radius:5px}
   #jpy .act.go{background:#274e13;border-color:#6aa84f;color:#fff}#jpy .act.warn{background:#7f6000;border-color:#f1c232;color:#fff}
   #jpy .act.lock{color:#777;cursor:not-allowed}#jpy .act.fin{color:#888;background:#262626}#jpy .act.nav{background:#1c3d5a;border-color:#6fa8dc;color:#fff}
@@ -708,7 +760,7 @@
     if (setOpen) h += viewSettings();
     h += `<div class="main">`;
     if (!key) h += `<div class="warnbox">🔑 <b>Add your Torn API key</b> to start – Jumpy reads your energy, happy and cooldowns with it. <button data-a="set">⚙️ Settings</button></div>`;
-    h += `<div class="pick">${['console', 'candy', 'edvd'].map(t => `<button data-a="jump" data-j="${t}" class="${cfg.jump === t ? 'on' : ''}" ${running ? 'aria-disabled="true"' : ''}>${{ console: '🎮 Console', candy: '🍬 Candy', edvd: '📀 eDVD' }[t]}</button>`).join('')}</div>`;
+    { const TS = trainStat(); h += `<div class="jt"><span>${{ console: '🎮 Console', candy: '🍬 Candy', edvd: '📀 eDVD' }[cfg.jump]} jump · ${TS ? `<b style="color:#f1c232">★ ${STATS[TS.stat]}</b>` : '<b>Manual training</b>'}</span><button data-a="set" title="Change in Settings">change</button></div>`; }
     if (sp.length) {
       const JP = jobPlan(), need = sp.find(x => x.n === cfg.spec) || sp[sp.length - 1];
       h += `<div class="opts">${sp.length > 1 ? `<label>Special <select data-c="spec"><option value="auto">Best for my points</option>${sp.map(x => `<option value="${esc(x.n)}" ${cfg.spec === x.n ? 'selected' : ''}>${x.n} (+${fmt(x.h)} / ${x.c} JP)</option>`).join('')}</select></label>` : ''}
@@ -748,7 +800,22 @@
         <dt>Next jump</dt><dd>Xanax ${W.s ? `in ${hm(W.s)}` : 'ready'} · ${cfg.jump === 'edvd' ? 'eDVD' : 'candy'} ${cdNow('booster') ? `in ${hm(cdNow('booster'))}` : 'ready'}</dd></dl>
         <button class="act go" data-a="close" style="margin-top:7px">✓ Close – back to waiting</button></div>`;
     }
-    h += `<div class="steps">${P.steps.map((st, i) => {
+    // 0.1.18: one main button – it changes to the next step after every press
+    if (running && cur) {
+      const st = cur, i = firstOpen, why = lockReason(st), tw = !why ? tickWarn(P, st) : null;
+      const atT = st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
+      const cls = atT || tw ? 'warn' : why ? 'lock' : st.nav ? 'nav' : 'go';
+      let cnt = '';
+      if (st.id === 'xan') cnt = `${used('xan')} of ${st.of} · ${fmt(E())} / ${fmt(P.stackE)} energy`;
+      else if (st.id === 'con') cnt = `${conUsed() ? `${conUsed()} of ` : ''}~${st.of} uses · happy ${fmt(D ? D.happy : 0)} / ${fmt(P.target)}`;
+      else if (st.act === 'train') cnt = `${fmt(E())}E → ${fmt(Math.floor(E() / ePerTrain()))} trains`;
+      else if (st.of > 1) cnt = `${used(st.id)} of ${st.of}`;
+      const label = atT ? '✔ AT TARGET – TAKE ECSTASY NEXT' : st.btn + (st.of > 1 && st.id !== 'xan' && st.id !== 'con' ? ` (${used(st.id) + 1}/${st.of})` : st.id === 'xan' ? ` (${Math.min(st.of, used('xan') + 1)}/${st.of})` : st.id === 'con' ? ` (${conUsed() + 1}/~${st.of})` : '');
+      h += `<div class="nowbox"><div class="pr">Step ${i + 1} of ${P.steps.length} · <b>${esc(st.nm)}</b>${cnt ? ` · ${cnt}` : ''}</div>
+        <div class="row"><button class="act big ${cls}" data-a="step" data-id="${st.id}" ${why ? 'aria-disabled="true"' : ''}>${label}</button><button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done (skip)">✓</button></div>
+        ${why ? `<div class="why">${why}</div>` : ''}${tw ? `<div class="why">⚠ Only ${mmss(tw.left)} to the tick, but this part takes about ${mmss(tw.need)} up to Ecstasy. Happy above max is lost at the tick – wait and start right after it.</div>` : ''}</div>`;
+    }
+    h += `<details class="all"${ui.all ? ' open' : ''}><summary data-a="allsteps">Show all steps</summary><div class="steps">${P.steps.map((st, i) => {
       const dn = !idle && stepDone(st), now = i === firstOpen, later = idle || (firstOpen >= 0 && i > firstOpen), why = dn || later ? '' : lockReason(st);
       const atT = st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
       const tw = now && !why ? tickWarn(P, st) : null;
@@ -762,7 +829,7 @@
         <div><div class="nm">${esc(st.nm)}</div><div class="cnt">${st.sub && !dn ? st.sub : cnt}</div></div>
         <div class="btns"><button class="act ${cls}" data-a="step" data-id="${st.id}" ${later && !dn && !idle ? 'data-later="1"' : ''} ${dn || later || why ? 'aria-disabled="true"' : ''}>${atT ? '✔ AT TARGET' : st.btn}</button>${now ? `<button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done">✓</button>` : ''}</div>
         ${why && now ? `<div class="why">${why}</div>` : ''}${tw ? `<div class="why">⚠ Only ${mmss(tw.left)} to the tick, but this part takes about ${mmss(tw.need)} up to Ecstasy. Happy above max is lost at the tick – wait and start right after it.</div>` : ''}</div>`;
-    }).join('')}</div>`;
+    }).join('')}</div></details>`;
     h += `<div class="foot">${running ? '<button data-a="cancel">✕ Stop jump</button>' : ''}<div class="stock"><span class="k">Needed for this jump:</span>${D && D.inv ? needs(P).filter(([, n]) => n > 0).map(([k, n, x]) => `<span class="${x >= n ? 'y' : 'x'}" title="You have ${fmt(x)}">${x >= n ? '✓' : '✗'} ${n} ${esc(k)}${x < n ? ` (have ${fmt(x)})` : ''}</span>`).join('') : '<span class="hint">add your API key to check your inventory</span>'}</div>
       <div class="msg ${msgErr ? 'err' : ''}" id="jpy-msg" aria-live="polite">${esc(msg)}</div>
       ${D ? `<span class="hint">Read from Torn ${age() < 60 ? 'just now' : Math.floor(age() / 60) + ' min ago'}. Inventory may be up to 15 min old.</span>` : ''}</div>`;
@@ -782,16 +849,17 @@
       ${!key || tosOpen ? `<table class="tos">
         <tr><th>Data Storage</th><td>Only locally in your browser (script storage). Nothing is stored anywhere else.</td></tr>
         <tr><th>Data Sharing</th><td>Nobody. Nothing is sent to any other site.</td></tr>
-        <tr><th>Purpose of Use</th><td>Personal happy-jump helper: show energy, happy, drug and booster cooldowns, the next-jump countdown, items needed and your gain. Nothing happens by itself – every action is one click by you; item buttons use one item per click.</td></tr>
+        <tr><th>Purpose of Use</th><td>Personal happy-jump helper: show energy, happy, drug and booster cooldowns, the next-jump countdown, items needed and your gain. Nothing happens by itself – every action is one click by you; item buttons use one item per click, and the TRAIN button sends one training (the same request as Torn's own Train button).</td></tr>
         <tr><th>Key Storage &amp; Sharing</th><td>Stored only in your browser and only sent to api.torn.com. Never shared.</td></tr>
         <tr><th>Key Access Level</th><td><b>Limited</b> – used selections: user (bars, cooldowns, battlestats, profile, money, gym, jobpoints, personalstats, inventory), company (profile – your job stars), torn (companies, gyms, items – market values for the cost), market (pointsmarket).</td></tr></table>` : ''}
       <hr><b>Jump setup</b> <span class="hint">(used every time)</span>
+      <label>Jump type <select data-c="jump" ${J.phase === 'stacking' || J.phase === 'active' ? 'disabled title="A jump is running"' : ''}>${[['console', '🎮 Console'], ['candy', '🍬 Candy'], ['edvd', '📀 eDVD']].map(([k, v]) => `<option value="${k}" ${cfg.jump === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Xanax per jump ${sel('xan', [1, 2, 3, 4], cfg.xan)} <span class="hint">energy stops at 1,000 – Xanax is skipped if you already have more than 750</span></label>
       <label>Candy per jump ${sel('candy', [...new Set([24, 36, 48, maxCandy()])], cfg.candy)} <span class="hint">max ${maxCandy()} with your booster cooldown</span></label>
       <label>eDVD per jump ${sel('edvd', [...new Set([3, 4, 5, maxDvd()])], cfg.edvd)}</label>
       <label>Candy type <select data-c="ctype">${Object.entries(CANDY).map(([k, v]) => `<option value="${k}" ${cfg.ctype === k ? 'selected' : ''}>${v[0]} (+${v[1]})</option>`).join('')}</select> <span class="hint">gives +${candyH()} each</span></label>
       <label><input type="checkbox" data-c="refill" ${cfg.refill ? 'checked' : ''}> Energy refill (30 points) after the first training</label>
-      <label>Stat I'm jumping <select data-c="stat">${[['auto', 'Auto – my lowest stat this gym can train'], ...Object.entries(STATS)].map(([k, v]) => `<option value="${k}" ${cfg.stat === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">sets how many console uses are best – low stats want more console, high stats less</span></label>
+      <label>Stat to train ★ <select data-c="stat">${[['auto', 'Auto – my lowest stat this gym can train'], ...Object.entries(STATS), ['manual', 'Manual – the button only opens the gym']].map(([k, v]) => `<option value="${k}" ${cfg.stat === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">the TRAIN button puts all your energy into this stat in one click (Torn's own train request). Also sets the best console amount.</span></label>
       <label>Book I'm reading <select data-c="book">${Object.entries(BOOKS).map(([k, v]) => `<option value="${k}" ${cfg.book === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <span class="hint">lasts 31 days – set back to «No book» when it ends</span></label>
       <hr><label>My job <select data-c="co">${Object.entries(COS).map(([k, v]) => `<option value="${k}" ${cfg.co === k ? 'selected' : ''}>${v.n}</option>`).join('')}</select>
         ${cfg.co !== 'none' ? `★ ${sel('stars', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cfg.stars)}` : ''}</label>
@@ -807,7 +875,10 @@
   function onClick(ev) {
     const el = ev.target.closest('[data-a]'); if (!el) return;
     const a = el.dataset.a, id = el.dataset.id;
+    // 0.1.18: the main button sits in the same place every step – after a press it is locked for 1 s and until Torn answers
+    if (['step', 'start', 'done'].includes(a)) { if (using || Date.now() < pressUntil) return say('One moment – waiting for Torn …'); pressUntil = Date.now() + 1000; }
     switch (a) {
+      case 'allsteps': ev.preventDefault(); ui.all = !ui.all; saveUi(); return render();
       case 'set': setOpen = !setOpen; return render();
       case 'min': ui.min = !ui.min; saveUi(); return render();
       case 'expand': ui.min = false; saveUi(); return render();
@@ -836,6 +907,7 @@
     let v = el.type === 'checkbox' ? el.checked : el.value;
     if (['xan', 'candy', 'edvd', 'stars', 'vor', 'jp'].includes(c)) v = Math.max(0, +v || 0);
     if (c === 'co' || c === 'stars') { cfg.coAuto = false; cfg.spec = 'auto'; }
+    if (c === 'jump') { missWarned = false; if (J.phase === 'done') { J = { phase: 'idle', fresh: true }; saveJ(); } }
     cfg[c] = v; saveCfg(); render();
   }
 
