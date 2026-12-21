@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.18
+// @version      0.1.19
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.18';
+  const VERSION = '0.1.19';
 
   /* =====================================================================
    *  STORAGE
@@ -146,6 +146,7 @@
         ps: psOf(u), jpApi: jobPointsOf(u), points: val(u.points), gym: +u.active_gym || 0, coId: (u.job && u.job.company_id) || 0, coType: (u.job && u.job.company_type) || 0
       });
       liveBars();
+      if (J && J.eGuard && Date.now() < J.eGuard && D.e > J.eGuardE + 100 && !(D.points <= (J.eGuardP || 0) - 30) && !(J.refBase != null && D.ps && D.ps.ref != null && D.ps.ref - J.refBase >= 1 && !J.ok.ref)) D.e = J.eGuardE;
       await jobFromApi(); await fetchGyms();
       if (D.jpApi != null && cfg.jp !== D.jpApi) { cfg.jp = D.jpApi; saveCfg(); }
       if (withInv || !D.invT || Date.now() - D.invT > 10 * 60000) await fetchInv();
@@ -351,7 +352,7 @@
       const pts0 = J.ptsGym ?? J.ptsPre;
       // 0.1.15: count only refills AFTER Ecstasy – a refill earlier in the day (or a stale start snapshot) closed the refill + gym steps right after gym 1 on 10.12
       const refN = J.refBase != null && D.ps && D.ps.ref != null ? D.ps.ref - J.refBase : 0;
-      if (refN >= 1 || (pts0 != null && D.points <= pts0 - 30) || D.e >= J.eMin + 100) { J.ok.ref = true; J.ok.gym = true; }
+      if (refN >= 1 || (pts0 != null && D.points <= pts0 - 30) || (Date.now() > (J.eGuard || 0) && D.e >= J.eMin + 100)) { J.ok.ref = true; J.ok.gym = true; }
     }
     if (J.ok.gym && J.ptsGym == null) J.ptsGym = D.points;
     if (J.ok.ref && D.e < 10 && J.refE) J.ok.gym2 = true;
@@ -572,6 +573,7 @@
       if (!isNaN(nv)) D.stats[st.stat] = nv;
       const e = r.energy != null ? val(r.energy) : NaN; D.e = !isNaN(e) && typeof r.energy !== 'object' ? e : (r.energy && r.energy.available != null ? +r.energy.available : Math.max(0, D.e - (+r.energySpent || n * ept)));
       if (st.id === 'gym') J.ptsGym = D.points;
+      J.eGuard = Date.now() + 60000; J.eGuardE = D.e; J.eGuardP = D.points; J.eMin = D.e;   // 0.1.19: Torn's API/sidebar can still show the old energy for a while
       save('data', D);
     }
     saveJ(); say(m || `${STATS[st.stat]} trained.`);
