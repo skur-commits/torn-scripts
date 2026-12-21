@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.19
+// @version      0.1.20
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.19';
+  const VERSION = '0.1.20';
 
   /* =====================================================================
    *  STORAGE
@@ -615,7 +615,7 @@
     clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1200);
     render();
   }
-  let armId = '', armT = 0, pressUntil = 0;
+  let armId = '', armT = 0, pressUntil = 0, stepLockUntil = 0, shownId = '', flashT = 0;
   // mark every step before this one as done (skip ahead, ✓)
   function closeBefore(id) {
     J.ok = J.ok || {};
@@ -684,6 +684,7 @@
   #jpy .nowbox .row{display:flex;gap:6px}#jpy .nowbox .act.big{flex:1;min-height:52px;font-size:16px}
   #jpy details.all{margin:0 9px 6px}#jpy details.all summary{cursor:pointer;color:#999;font-size:12px;padding:3px 0}
   #jpy .act.cool{opacity:.6}
+  #jpy .nowbox.fresh{border-color:#93c47d;box-shadow:0 0 0 2px #93c47d inset}#jpy .nowbox.fresh .act.big{opacity:.75}
   #jpy .act{min-width:140px;min-height:40px;font-weight:bold;border-radius:5px}
   #jpy .act.go{background:#274e13;border-color:#6aa84f;color:#fff}#jpy .act.warn{background:#7f6000;border-color:#f1c232;color:#fff}
   #jpy .act.lock{color:#777;cursor:not-allowed}#jpy .act.fin{color:#888;background:#262626}#jpy .act.nav{background:#1c3d5a;border-color:#6fa8dc;color:#fff}
@@ -813,7 +814,9 @@
       else if (st.act === 'train') cnt = `${fmt(E())}E → ${fmt(Math.floor(E() / ePerTrain()))} trains`;
       else if (st.of > 1) cnt = `${used(st.id)} of ${st.of}`;
       const label = atT ? '✔ AT TARGET – TAKE ECSTASY NEXT' : st.btn + (st.of > 1 && st.id !== 'xan' && st.id !== 'con' ? ` (${used(st.id) + 1}/${st.of})` : st.id === 'xan' ? ` (${Math.min(st.of, used('xan') + 1)}/${st.of})` : st.id === 'con' ? ` (${conUsed() + 1}/~${st.of})` : '');
-      h += `<div class="nowbox"><div class="pr">Step ${i + 1} of ${P.steps.length} · <b>${esc(st.nm)}</b>${cnt ? ` · ${cnt}` : ''}</div>
+      if (st.id !== shownId) { if (shownId) { stepLockUntil = Date.now() + 1000; flashT = Date.now(); setTimeout(render, 1050); } shownId = st.id; }
+      const fresh = Date.now() - flashT < 1000;
+      h += `<div class="nowbox${fresh ? ' fresh' : ''}"><div class="pr">Step ${i + 1} of ${P.steps.length} · <b>${esc(st.nm)}</b>${cnt ? ` · ${cnt}` : ''}</div>
         <div class="row"><button class="act big ${cls}" data-a="step" data-id="${st.id}" ${why ? 'aria-disabled="true"' : ''}>${label}</button><button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done (skip)">✓</button></div>
         ${why ? `<div class="why">${why}</div>` : ''}${tw ? `<div class="why">⚠ Only ${mmss(tw.left)} to the tick, but this part takes about ${mmss(tw.need)} up to Ecstasy. Happy above max is lost at the tick – wait and start right after it.</div>` : ''}</div>`;
     }
@@ -878,7 +881,13 @@
     const el = ev.target.closest('[data-a]'); if (!el) return;
     const a = el.dataset.a, id = el.dataset.id;
     // 0.1.18: the main button sits in the same place every step – after a press it is locked for 1 s and until Torn answers
-    if (['step', 'start', 'done'].includes(a)) { if (using || Date.now() < pressUntil) return say('One moment – waiting for Torn …'); pressUntil = Date.now() + 1000; }
+    // 0.1.20: within the same step only wait for Torn's answer (+0.25 s against double taps);
+    // when the button changes to a NEW step it is locked for 1 s, so an extra tap never lands in the next step
+    if (['step', 'start', 'done'].includes(a)) {
+      if (Date.now() < stepLockUntil) return say('New step – check the button before you press.');
+      if (using || Date.now() < pressUntil) return say('One moment – waiting for Torn …');
+      pressUntil = Date.now() + 250;
+    }
     switch (a) {
       case 'allsteps': ev.preventDefault(); ui.all = !ui.all; saveUi(); return render();
       case 'set': setOpen = !setOpen; return render();
