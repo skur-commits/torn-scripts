@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.1.20
+// @version      0.2.0
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -17,7 +17,9 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.1.20';
+  // 0.1.21: only one Jumpy per page. If the app injects the script twice, the two copies draw over each other with different steps
+  { const root = document.documentElement; if (root && root.dataset) { if (root.dataset.jumpyRun) return; root.dataset.jumpyRun = '1'; } }
+  const VERSION = '0.2.0';
 
   /* =====================================================================
    *  STORAGE
@@ -57,6 +59,14 @@
     if (a.end && !b.end) m.end = a.end;
     return m;
   }
+  // 0.2.0: small local log (last 120 lines) – every press, Torn's answer and what the API said. Never contains the key.
+  let LOG = load('log', []); if (!Array.isArray(LOG)) LOG = [];
+  const lg = m => { const d = new Date(); LOG.push(d.toISOString().slice(5, 19).replace('T', ' ') + ' ' + m); if (LOG.length > 120) LOG = LOG.slice(-120); save('log', LOG); };
+  // 0.2.0: from the first candy the jump runs on COUNTED presses that Torn confirmed. Energy and happy are a ledger in J (J.e, J.h),
+  // moved only by Torn's answers. The API and the sidebar can be up to ~1 min old and never move a step back or overwrite the ledger.
+  const LAG = 60000;
+  const counting = () => !!(J && J.phase === 'active' && J.lock);
+  const overlay = () => { if (D && counting()) { D.e = J.e; D.happy = J.h; } };
   const saveJ = () => {
     const s = load('jump', null);
     if (J.fresh) delete J.fresh;
@@ -125,15 +135,23 @@
     8: 'your IP is temporarily blocked by Torn', 9: 'the Torn API is down', 13: 'the key is paused', 16: 'your key level is too low (use a Limited key)', 17: 'Torn backend error – try again' };
   async function api(url) {
     let j;
-    try { j = await (await fetch(url + (url.includes('?') ? '&' : '?') + 'key=' + key + '&comment=Jumpy')).json(); }
+    try { j = await (await fetchT(url + (url.includes('?') ? '&' : '?') + 'key=' + key + '&comment=Jumpy', {}, 12000)).json(); }
     catch (e) { throw new Error('could not reach the Torn API'); }
     if (j && j.error) { const e = new Error(ERR[j.error.code] || j.error.error || 'API error'); e.code = j.error.code; throw e; }
     return j;
   }
+  // a request that never answers must not lock the buttons
+  async function fetchT(url, opt, ms) {
+    if (typeof AbortController === 'undefined') return fetch(url, opt);
+    const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 15000);
+    try { return await fetch(url, Object.assign({}, opt, { signal: c.signal })); } finally { clearTimeout(t); }
+  }
   const val = v => v == null ? 0 : typeof v === 'object' ? +(v.value ?? v.current ?? 0) : +v;
-  async function refresh(withInv) {
-    if (!key || busy) return;
-    busy = true;
+  let busyP = null;
+  function refresh(withInv, force) { if (busy) return busyP; busyP = readTorn(withInv, force); return busyP; }   // a second caller waits for the read already running
+  async function readTorn(withInv, force) {
+    if (!key) return false;
+    busy = true; let good = false; const t0 = Date.now();
     try {
       const u = await api('https://api.torn.com/user/?selections=bars,cooldowns,battlestats,profile,money,gym,jobpoints,personalstats');
       const prev = D || {};
@@ -145,17 +163,21 @@
         stats: { strength: val(u.strength), defense: val(u.defense), speed: val(u.speed), dexterity: val(u.dexterity) },
         ps: psOf(u), jpApi: jobPointsOf(u), points: val(u.points), gym: +u.active_gym || 0, coId: (u.job && u.job.company_id) || 0, coType: (u.job && u.job.company_type) || 0
       });
-      liveBars();
-      if (J && J.eGuard && Date.now() < J.eGuard && D.e > J.eGuardE + 100 && !(D.points <= (J.eGuardP || 0) - 30) && !(J.refBase != null && D.ps && D.ps.ref != null && D.ps.ref - J.refBase >= 1 && !J.ok.ref)) D.e = J.eGuardE;
+      D.raw = { e: D.e, happy: D.happy, t: t0 };
+      if (counting()) { overlay(); if (Math.abs(D.raw.e - J.e) > 5) lg(`API E ${D.raw.e} (counted ${J.e}) · happy ${D.raw.happy} (counted ${J.h})`); }
+      else {
+        liveBars();
+        if (J.phase === 'stacking' && J.xanT && t0 - J.xanT < LAG && D.e < J.xanE) D.e = J.xanE;      // the API has not seen the last Xanax yet
+      }
       await jobFromApi(); await fetchGyms();
       if (D.jpApi != null && cfg.jp !== D.jpApi) { cfg.jp = D.jpApi; saveCfg(); }
       if (withInv || !D.invT || Date.now() - D.invT > 10 * 60000) await fetchInv();
       save('data', D);
-      syncJ(); track(); lateStats();
+      syncJ(); overlay(); track(force); lateStats(); good = true;
       msgErr && /API|key/i.test(msg) && (msg = '');
     } catch (e) { say('API: ' + e.message, true); }
     busy = false;
-    render();
+    render(); return good;
   }
   // Torn's own counters (personalstats): Xanax / Ecstasy taken, candy eaten, boosters used, energy refills
   function psOf(u) { const p = u.personalstats || {}, n = v => v == null ? null : +v; return { xan: n(p.xantaken), ecs: n(p.exttaken), candy: n(p.candyused), boost: n(p.boostersused), ref: n(p.refills) }; }
@@ -216,8 +238,10 @@
   function liveBars() {
     if (!D) return false;
     const e = sideBar('barEnergy', 'energy'), h = sideBar('barHappy', 'happy'); let ch = false;
+    const act = counting();
     const first = !side; const prev = side || {}; side = { e: e && e.v, h: h && h.v };
     const fresh = first ? (D.t || 0) < PAGE_T : false;            // first look: only if our data is older than this page
+    if (act) { if (e && !first && e.v !== prev.e) { D.raw = Object.assign({}, D.raw, { e: e.v, t: Date.now() }); return true; } return false; }   // counting: the sidebar is only a hint for training on Torn's own page
     if (e && (fresh || e.v !== prev.e) && (e.v !== D.e || e.max !== D.emax)) { D.e = e.v; D.emax = e.max || D.emax; ch = true; }
     if (h && (fresh || h.v !== prev.h) && (h.v !== D.happy || h.max !== D.hmax)) { D.happy = h.v; D.hmax = h.max || D.hmax; ch = true; }
     return ch;
@@ -265,19 +289,20 @@
     conMemo = { k, v: { conE: bx, stat: js.stat } }; return conMemo.v;
   }
   function plan() {
-    const t = cfg.jump, emax = D ? D.emax : 150, base = D && D.hmax ? D.hmax : 0;
+    const L = counting() ? J.lock : null;                       // 0.2.0: the plan is fixed when the jump really starts
+    const t = L ? L.t : cfg.jump, emax = D ? D.emax : 150, base = D && D.hmax ? D.hmax : 0;
     const runX = J && J.phase !== 'idle' && J.phase !== 'done' && J.ok && J.ok.xan && J.eTop;
-    const stackE = runX ? Math.min(CAP, J.eTop) : Math.min(CAP, Math.max(E(), cfg.xan * 250 + emax));   // 0.1.10: after the Xanax step, plan with the energy you really have
-    const totalE = stackE + (cfg.refill ? emax : 0);
-    const JP = jobPlan();
+    const stackE = L ? L.stackE : runX ? Math.min(CAP, J.eTop) : Math.min(CAP, Math.max(E(), cfg.xan * 250 + emax));   // 0.1.10: after the Xanax step, plan with the energy you really have
+    const refill = L ? L.refill : cfg.refill, totalE = L ? L.totalE : stackE + (refill ? emax : 0);
+    const JP = L ? L.jp : jobPlan();
     const run = J && J.phase !== 'idle' && J.phase !== 'done';
-    const nC = cfg.candy, nD = cfg.edvd, fin = cfg.fin ? 1 : 0;
+    const nC = L ? L.nC : cfg.candy, nD = L ? L.nD : cfg.edvd, fin = L ? L.fin : cfg.fin ? 1 : 0;
     const items = t === 'edvd' ? nD * dvdH() : nC * candyH() + fin * dvdH();
     const hpE = hasGamer() ? 40 : 20;
     // console: the best amount for your real stack and the stat you jump (0.1.16); without stats/gym: Vladar's fixed share
-    const opt = t === 'console' ? bestConE(stackE, totalE, base + items + JP.h, hpE) : null;
-    const conE = t !== 'console' ? 0 : opt ? opt.conE : Math.round(totalE * (hasGamer() ? 0.41 : 0.30) / 5) * 5;
-    const target = Math.min(Math.floor(HMAX / 2), base + items + JP.h + conE * hpE);
+    const opt = L ? (L.stat ? { conE: L.conE, stat: L.stat } : null) : t === 'console' ? bestConE(stackE, totalE, base + items + JP.h, hpE) : null;
+    const conE = L ? L.conE : t !== 'console' ? 0 : opt ? opt.conE : Math.round(totalE * (hasGamer() ? 0.41 : 0.30) / 5) * 5;
+    const target = L ? L.target : Math.min(Math.floor(HMAX / 2), base + items + JP.h + conE * hpE);
     const steps = [];
     steps.push({ id: 'xan', nm: 'Xanax', of: cfg.xan, btn: '💊 USE XANAX', item: 'Xanax' });
     if (JP.used.length) steps.push({ id: 'perk', nm: `Job special: ${JP.used.join(' + ')}`, sub: `${J && J.phase !== 'idle' && J.jp != null ? J.jp : cfg.jp} JP → +${fmt(JP.h)} happy`, of: 1, btn: '⭐ USE JOB POINTS', act: 'perk' });
@@ -291,8 +316,21 @@
     const TS = trainStat(), AB = { strength: 'STR', defense: 'DEF', speed: 'SPD', dexterity: 'DEX' };
     const gymStep = (id, nm) => TS ? { id, nm: `${nm} – ${STATS[TS.stat]}`, of: 1, btn: `🏋 TRAIN ${AB[TS.stat]} – ALL E`, act: 'train', stat: TS.stat } : { id, nm, of: 1, btn: '🏋 GO TO GYM', nav: 'gym' };
     steps.push(gymStep('gym', 'Gym – train all'));
-    if (cfg.refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push(gymStep('gym2', 'Gym – train refill')); }
-    return { t, steps, target, totalE, conE, stackE, base, nC, nD, stat: opt ? opt.stat : null };
+    if (refill) { steps.push(J && J.refFail ? { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ REFILL → Points', nav: 'points' } : { id: 'ref', nm: 'Energy refill (30 points)', of: 1, btn: '⚡ USE REFILL', act: 'refill' }); steps.push(gymStep('gym2', 'Gym – train refill')); }
+    return { t, steps, target, totalE, conE, stackE, base, nC, nD, fin, refill, jp: { h: JP.h, used: JP.used }, stat: opt ? opt.stat : null };
+  }
+  // 0.2.0: the jump really starts (first job point / candy / eDVD / console): fix the plan and the start numbers once
+  function goActive() {
+    if (J.phase === 'active' && J.lock) return;
+    J.ok = J.ok || {}; J.used = J.used || {}; J.loc = J.loc || {};
+    if (J.phase === 'stacking' && D && !J.ok.ecs) J.eTop = D.e;    // the energy you really have now (you may have spent some while stacking)
+    J.ok.xan = true;
+    const P = plan();
+    J.lock = { t: P.t, conE: P.conE, target: P.target, stackE: P.stackE, totalE: P.totalE, nC: P.nC, nD: P.nD, fin: P.fin, refill: P.refill, jp: P.jp, stat: P.stat, emax: D ? D.emax : 150 };
+    J.e = E(); J.h = D ? D.happy : 0; J.phase = 'active';
+    const ps = (D && D.ps) || {}; J.base = {}; for (const [k, id] of [['candy', 'candy'], ['boost', 'dvd'], ['ecs', 'ecs'], ['ref', 'ref']]) if (ps[k] != null) J.base[k] = ps[k] - ((J.used[id]) || (J.ok[id] ? 1 : 0));
+    J.basePts = D ? D.points : null;
+    lg(`LOCK ${P.t}: E ${J.e} happy ${J.h} · candy ${P.nC} eDVD ${P.nD} console ${Math.round(P.conE / 5)} · train ${P.stackE - P.conE}E${P.refill ? ' + refill' : ''} · target ${P.target}`);
   }
   // Vladar's gym formula (Torn Wiki), calibrated ×1.045
   const gainPer10 = (S0, H, dots) => (cfg.book === 'gethard' ? 1.2 : 1) * (has('regime') ? 1.03 : 1) * 1.045 * dots * 10 * ((3.480061e-7 * Math.log(H + 250) + 3.091619e-6) * S0 + 6.827752e-5 * (H + 250) - 0.0301432);
@@ -312,8 +350,48 @@
   const used = id => (J.used && J.used[id]) || 0;
   // 0.1.10: another Torn tab in this browser may have moved the jump on – take the newest copy
   function syncJ() { const s = load('jump', null); if (s && (s.ts || 0) > (J.ts || 0)) { J = s.t0 && s.t0 === J.t0 ? Object.assign(mergeJ(J, s), { ts: s.ts }) : s; } }
-  function track() {
+  // ---- counting phase ----
+  const pr10 = () => ePerTrain();
+  // facts that cannot be old numbers: the energy is empty after it was known to be full (training on Torn's own page)
+  function followGym() {
+    const P = plan(), st = P.steps.find(x => !stepDone(x)), raw = D.raw; if (!st || !raw) return;
+    if (st.id === 'gym' && J.ok.ecs) { if (raw.e < J.e && raw.t > (J.pressT || 0) && raw.t - (J.xanT || 0) > LAG) J.e = raw.e; if (raw.e < pr10()) { J.ok.gym = true; J.gymT = Date.now(); lg('gym 1 done (energy empty on Torn)'); } }
+    else if (st.id === 'ref' && st.nav) {
+      const n = J.base && J.base.ref != null && D.ps && D.ps.ref != null ? D.ps.ref - J.base.ref : 0;
+      if (n >= 1 || (J.basePts != null && D.points <= J.basePts - 30) || (raw.e >= 100 && raw.t - (J.gymT || 0) > LAG)) { J.ok.ref = true; J.e = J.lock.emax; J.refT = Date.now(); lg('refill seen on Torn'); }
+    } else if (st.id === 'gym2' && J.ok.ref && cfg.stat === 'manual') {
+      // «empty» can be the number from BEFORE the refill – believe it only a minute after the refill (✓ is faster)
+      if (raw.t - (J.refT || 0) > 60000) { if (raw.e < J.e) J.e = raw.e; if (raw.e < pr10()) { J.ok.gym2 = true; lg('gym 2 done (energy empty on Torn)'); } }
+    }
+  }
+  // «⟳ Read again»: only when YOU press it – counts what you did outside Jumpy. Never moves a step back.
+  function catchUp() {
+    const b = J.base || {}, ps = D.ps || {}, d = k => b[k] != null && ps[k] != null ? Math.max(0, ps[k] - b[k]) : 0, L = J.lock, raw = D.raw, was = JSON.stringify([J.used, J.ok]);
+    if (L.t !== 'edvd') J.used.candy = Math.min(L.nC, Math.max(used('candy'), d('candy'))); else J.used.dvd = Math.min(L.nD, Math.max(used('dvd'), d('boost')));
+    if (d('ecs') >= 1) J.ok.ecs = true;
+    if (!J.ok.ecs && L.t === 'console' && raw.e < J.e) J.used.con = Math.max(used('con'), Math.round((J.eTop - raw.e) / 5));
+    if (J.ok.ecs && d('ref') >= 1 && !J.ok.ref) { J.ok.gym = true; J.ok.ref = true; J.refT = 0; }
+    if (J.ok.ref && raw.e < pr10() && raw.t - (J.refT || 0) > LAG) J.ok.gym2 = true;      // refilled over a minute ago and empty again = trained
+    J.e = raw.e; J.h = raw.happy; J.unsure = false; J.no = null; J.pend = null; overlay();
+    lg(`READ AGAIN: E ${J.e} happy ${J.h}${was === JSON.stringify([J.used, J.ok]) ? '' : ' · steps moved on'}`);
+  }
+  // the stat Torn itself answered after TRAIN – an older API number never makes the result smaller
+  const endStats = () => { const o = Object.assign({}, D.stats); for (const k in J.seen || {}) o[k] = Math.max(o[k] || 0, J.seen[k]); return o; };
+  function finish(P) {
+    if (!P.steps.every(st => stepDone(st)) || J.phase === 'done') return;
+    lg('JUMP DONE');
+    J.phase = 'done'; J.end = { stats: endStats(), t: Date.now(), settled: false }; const d = k => (J.end.stats[k] || 0) - ((J.start.stats || {})[k] || 0); const top = Object.keys(STATS).sort((a, b) => d(b) - d(a))[0]; if (d(top) > 0) { cfg.lastStat = top; saveCfg(); } ui.min = false; saveUi(); [3000, 15000, 45000, 60000, 90000, 121000].forEach(t => setTimeout(() => refresh(false), t));
+  }
+  function track(force) {
     if (!D || J.phase === 'idle' || J.phase === 'done') return;
+    if (J.phase === 'active' && !J.lock) goActive();           // a jump started in an older version
+    if (counting()) {
+      if (force) catchUp();
+      if (J.trained || J.ok.gym || J.ok.ref) J.ok.ecs = true;
+      followGym(); overlay();
+      if (J.ok.ecs) for (const x of plan().steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; }
+      finish(plan()); return saveJ();
+    }
     const P = plan(), s0 = J.start || {}, f = boostF();
     J.used = J.used || {}; J.ok = J.ok || {};
     if (J.phase === 'stacking' && D.jpApi != null && !J.ok.perk) J.jp = Math.max(J.jp || 0, D.jpApi);   // job points can only grow while you stack – spending them never wipes the plan
@@ -337,28 +415,14 @@
       J.used.candy = Math.min(st.of, Math.max(J.loc.candy || 0, d('candy') != null ? d('candy') : c));
       if (cfg.fin) J.used.fdvd = Math.max(J.loc.fdvd || 0, c > st.of ? Math.round((dB - st.of * 1800 * f) / (21600 * f)) : 0);
     }
-    if (J.used.candy || J.used.dvd) { J.ok.xan = true; J.ok.perk = true; if (J.phase === 'stacking') J.phase = 'active'; }
+    if (J.used.candy || J.used.dvd) { J.ok.xan = true; J.ok.perk = true; goActive(); }
     // Ecstasy (0.1.10): a NEW drug cooldown after the Xanax step AND happy about doubled. Happy alone is not enough –
     // candy + console can triple it between two reads (that wrongly closed the console step on 28.11).
     if (!J.ok.ecs && J.ok.xan && J.drugFree && D.drug > 0 && J.preEcs && D.happy >= J.preEcs * 1.6) { J.ok.ecs = true; J.ecsHappy = D.happy; }
     if (!J.ok.ecs) { if (J.ok.xan && !(D.drug > 0)) J.drugFree = true; J.preEcs = D.happy; J.ePre = D.e; J.ptsPre = D.points; }
     else if (J.eEcs == null) { J.eEcs = J.ePre != null ? J.ePre : D.e; if (D.ps && D.ps.ref != null) J.refBase = D.ps.ref; }   // 0.1.15: refill counter from the moment Ecstasy is in
-    if (J.ok.ecs) { for (const x of P.steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; } if (J.nC == null) J.nC = J.used.candy || 0; }   // Ecstasy taken = everything before it is over
-    if (J.ok.ecs && !J.ecsHappy && J.preEcs && D.happy >= J.preEcs * 1.5) J.ecsHappy = D.happy;
-    if (J.ok.ecs && D.e < 10) J.ok.gym = true;
-    // refill (0.1.10): Torn's refill counter, 30 points gone, or energy jumping up far faster than it regenerates – also when you refill on Torn's page
-    if (J.ok.ecs && !J.ok.ref) {
-      if (J.eMin == null || D.e < J.eMin) J.eMin = D.e;
-      const pts0 = J.ptsGym ?? J.ptsPre;
-      // 0.1.15: count only refills AFTER Ecstasy – a refill earlier in the day (or a stale start snapshot) closed the refill + gym steps right after gym 1 on 10.12
-      const refN = J.refBase != null && D.ps && D.ps.ref != null ? D.ps.ref - J.refBase : 0;
-      if (refN >= 1 || (pts0 != null && D.points <= pts0 - 30) || (Date.now() > (J.eGuard || 0) && D.e >= J.eMin + 100)) { J.ok.ref = true; J.ok.gym = true; }
-    }
-    if (J.ok.gym && J.ptsGym == null) J.ptsGym = D.points;
-    if (J.ok.ref && D.e < 10 && J.refE) J.ok.gym2 = true;
-    if (J.ok.ref && D.e >= 10) J.refE = true;
-    const all = P.steps.every(st => stepDone(st));
-    if (all && J.phase !== 'done') { J.phase = 'done'; J.end = { stats: Object.assign({}, D.stats), t: Date.now(), settled: false }; const d = k => (J.end.stats[k] || 0) - ((J.start.stats || {})[k] || 0); const top = Object.keys(STATS).sort((a, b) => d(b) - d(a))[0]; if (d(top) > 0) { cfg.lastStat = top; saveCfg(); } ui.min = false; saveUi(); [3000, 15000, 45000, 60000, 90000, 121000].forEach(t => setTimeout(() => refresh(false), t)); }
+    if (J.ok.ecs) { J.nC = J.used.candy || 0; goActive(); for (const x of plan().steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; } }   // Ecstasy seen on Torn = everything before it is over
+    finish(plan());
     saveJ();
   }
   // what the jump used – for the summary (Xanax stacked before the jump is counted from the start energy)
@@ -378,6 +442,7 @@
   function jpSpent() { const JP = jobPlan(); if (!(J.jp > 0)) return { n: 0, h: 0 }; const n = D && D.jpApi != null ? Math.max(0, Math.min(J.jp, J.jp - D.jpApi)) : (JP.used.length ? J.jp : 0); return { n, h: Math.round(JP.h * n / J.jp) }; }
   // console uses = energy that went into the console (stack → energy just before Ecstasy); Jumpy's own clicks as a floor
   function conUsed() {
+    if (J.lock) return used('con');
     const L = J.loc || {}, e1 = J.eEcs != null ? J.eEcs : (J.ok && J.ok.ecs ? null : E());
     const byE = J.eTop && e1 != null ? Math.max(0, Math.round((J.eTop - e1) / 5)) : 0;
     if (J.ok && J.ok.ecs && !J.eEcsExact && J.ecsHappy && J.start && J.start.happy != null && J.jump === 'console') {
@@ -400,16 +465,16 @@
   function lateStats() {
     if (J.phase === 'done' && J.end && D && D.stats && Date.now() - J.end.t < 120000) {
       // 0.1.17: the API can lag the last gym session – keep the result marked "updating" until two reads agree after 50 s (or 2 min passed)
-      const same = JSON.stringify(J.end.stats) === JSON.stringify(D.stats);
-      J.end.stats = Object.assign({}, D.stats);
+      const now = endStats(), same = JSON.stringify(J.end.stats) === JSON.stringify(now);
+      J.end.stats = now;
       if (!J.end.settled && ((same && Date.now() - J.end.t >= 50000) || Date.now() - J.end.t >= 115000)) J.end.settled = true;
       saveJ();
     }
     if (J.phase === 'done' && J.end && !J.end.settled && Date.now() - J.end.t >= 120000) { J.end.settled = true; saveJ(); } if (J.phase === 'done' && !J.prices) setTimeout(jumpPrices, 0); }
   function stepDone(st) {
     if (J.ok && J.ok[st.id]) return true;
-    if (st.id === 'con') return !!(J.ok && J.ok.ecs) || (D && D.happy >= plan().target && J.phase === 'active');
-    if (['candy', 'dvd', 'fdvd'].includes(st.id)) return used(st.id) >= st.of;
+    if (st.id === 'con' && J.ok && J.ok.ecs) return true;
+    if (['candy', 'dvd', 'fdvd', 'con'].includes(st.id)) return used(st.id) >= st.of;
     return false;
   }
   function lockReason(st) {
@@ -423,14 +488,13 @@
     }
     if (st.id === 'ecs' && cdNow('drug') > 0) return `Drug cooldown ${hm(cdNow('drug'))} – Ecstasy can't be taken yet`;
     if (['candy', 'dvd'].includes(st.id) && !used(st.id) && cdNow('booster') > 0) return `Booster cooldown ${hm(cdNow('booster'))} – ${st.id === 'dvd' ? 'eDVD' : 'candy'} unlocks at 0 (full ${st.of})`;
-    if (['candy', 'dvd', 'fdvd'].includes(st.id) && cdNow('booster') > 86400) return 'Booster cooldown over 24h – wait';
+    if (['candy', 'dvd', 'fdvd'].includes(st.id) && cdNow('booster') > 86400) return counting() ? 'Booster cooldown is full (24h) – press ✓ to go to the next step' : 'Booster cooldown over 24h – wait';
     if (st.act === 'train') {
       if (!(J.ok && J.ok.ecs)) return 'Take Ecstasy first – then train';
       const TS = trainStat(); if (TS && !TS.ok) return `${STATS[TS.stat]} can't be trained in this gym – pick another stat or «Manual» in ⚙️ Settings`;
-      if (D && D.e < ePerTrain()) return `Not enough energy (${ePerTrain()}E per train)`;
+      if (D && !counting() && D.e < ePerTrain()) return `Not enough energy (${ePerTrain()}E per train)`;
     }
     if (st.id === 'ref' && D && D.points < 30) return 'Not enough points (30)';
-    if (st.id === 'ref' && D && D.e >= (D.emax || 150) - 5) return 'Energy is full – train it first, then refill';
     return '';
   }
   const SECS = { perk: 30, candy: 2, fdvd: 3, dvd: 3, con: 3, ecs: 10 };
@@ -478,15 +542,22 @@
     if (xanIn && J.start.ps.xan != null) J.start.ps.xan -= xanIn;
     if (xanIn) { J.loc = { xan: xanIn }; J.used.xan = xanIn; }
     const candyIn = D.happy > (D.hmax || 0) && cdNow('booster') > 0 && cfg.jump !== 'edvd' ? Math.min(cfg.candy, Math.round(cdNow('booster') / (1800 * boostF()))) : 0;
-    if (candyIn) { if (J.start.ps.candy != null) J.start.ps.candy -= candyIn; J.start.booster = 0; J.loc = Object.assign(J.loc || {}, { candy: candyIn }); J.used.candy = candyIn; J.ok.xan = true; J.phase = 'active'; }
+    if (candyIn) { if (J.start.ps.candy != null) J.start.ps.candy -= candyIn; J.start.booster = 0; J.loc = Object.assign(J.loc || {}, { candy: candyIn }); J.used.candy = candyIn; J.ok.xan = true; goActive(); }
     if (D.e > CAP - 250) { J.ok.xan = true; say(`You already have ${fmt(D.e)} energy – one more Xanax would go over ${fmt(CAP)}, so Xanax is skipped.`); }
     else if (xanIn || candyIn) say(`Jump picked up: ${xanIn ? `${xanIn} Xanax in your stack` : ''}${xanIn && candyIn ? ', ' : ''}${candyIn ? `${candyIn} candy already eaten` : ''}. Items you use outside Jumpy count too.`);
     else say('Jump started. Step 1: stack Xanax.');
     saveJ(); render();
   }
   function go(where) { location.href = URLS[where]; }
+  let staleOk = 0;
   async function doStep(id) {
-    const P = plan(), st = P.steps.find(x => x.id === id); if (!st) return;
+    let P = plan(), st = P.steps.find(x => x.id === id); if (!st) return;
+    // 0.2.0: one fresh read right before the jump really starts – this is the only time the counts depend on Torn's numbers
+    if (J.phase === 'stacking' && id !== 'xan' && age() > 10) {
+      say('Reading your energy and happy once …'); const good = await refresh(false);
+      if (!good && Date.now() - staleOk > 15000) { staleOk = Date.now(); return say('Could not read Torn just now. Press again to start with the last numbers.', true); }
+      P = plan(); st = P.steps.find(x => !stepDone(x)); if (!st || st.id !== id) { render(); return say('Your numbers changed – check the button and press again.', true); }
+    }
     if (lockReason(st)) { say('Checking Torn …'); await refresh(false); const why = lockReason(st); if (why) return say(why, true); }   // 0.1.10: a lock from old data is read again before it stops you
     if (st.act === 'refill') return useRefill();
     if (st.act === 'perk') return useJobPoints();
@@ -508,76 +579,87 @@
     const id = (D && D.ids && D.ids[st.item]) || KNOWN_IDS[st.item];
     if (!id) return say(`Could not find ${st.item} in your inventory – press ⟳ and try again.`, true);
     using = true; say(`Using ${st.item} …`);
+    if (st.id !== 'xan' && J.phase === 'stacking') goActive();
+    J.pend = { id: st.id, t: Date.now() }; saveJ();
     const body = new URLSearchParams({ step: 'useItem', id: String(id), itemID: String(id), item: String(id) });
     if (st.id === 'con') body.set('energy', '5');
     let r, txt = '';
-    try { txt = await (await fetch(`https://www.torn.com/item.php?rfcv=${rfc()}`, { method: 'POST', body, credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text(); r = JSON.parse(txt); }
-    catch (e) { using = false; return say(`Torn did not answer as expected${txt ? ': ' + txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : ''}. Use the Items page for this one.`, true); }
-    using = false;
+    try { txt = await (await fetchT(`https://www.torn.com/item.php?rfcv=${rfc()}`, { method: 'POST', body, credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text(); r = JSON.parse(txt); }
+    catch (e) { using = false; unsure(st.id, txt); return say(`Torn did not answer as expected${txt ? ': ' + txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : ''}. It was not counted – wait a minute and press ⟳ to check.`, true); }
+    using = false; J.pend = null;
     const text = String(r.text || r.msg || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!r.success) return say(text || 'Torn said no.', true);
+    if (!r.success) { lg(`${st.id} NO: ${text.slice(0, 90)}`); if (counting()) J.no = { id: st.id, m: text.slice(0, 140) }; saveJ(); render(); return say(text || 'Torn said no.', true); }
     J.loc = J.loc || {}; J.used = J.used || {}; J.ok = J.ok || {};
-    J.loc[st.id] = (J.loc[st.id] || 0) + 1; J.used[st.id] = Math.max(J.used[st.id] || 0, J.loc[st.id]);
+    J.used[st.id] = J.loc[st.id] = Math.max(J.used[st.id] || 0, J.loc[st.id] || 0) + 1;
+    J.pressT = Date.now();
     if (D && D.inv) D.inv[st.item] = Math.max(0, (D.inv[st.item] || 0) - (st.id === 'con' ? 0 : 1));
-    if (st.id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active'; }
+    if (st.id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') goActive(); }
     if (['con', 'ecs', 'fdvd'].includes(st.id) && J.nC == null) J.nC = J.used.candy || 0;    // candy is finished – lock the count
     if (st.id === 'ecs' && J.nD == null) J.nD = J.used.dvd || 0;
     const now = text.match(/You now have ([\d,]+)\s*\/\s*[\d,]+ happiness/i), gain = text.match(/You gain ([\d,]+) happiness/i), num = v => +String(v).replace(/,/g, '');
     const before = D ? D.happy : 0;
-    if (D) { if (now) D.happy = num(now[1]); else if (gain) D.happy += num(gain[1]); }
-    if (st.id === 'ecs') { J.preEcs = before; J.ok.ecs = true; J.ecsHappy = (now || gain) && D ? D.happy : 0; if (D) { J.eEcs = D.e; J.eEcsExact = true; } }
-    if (st.id === 'xan' && D) { D.e = Math.min(CAP, D.e + 250); J.eTop = Math.max(J.eTop || 0, D.e); }
-    if (st.id === 'con' && D) D.e = Math.max(0, D.e - 5);
+    if (D) {
+      // Torn's answer first; if it has no number, the known happy of the item
+      const known = { candy: candyH(), dvd: dvdH(), fdvd: dvdH(), con: hasGamer() ? 200 : 100 }[st.id] || 0;
+      const h = now ? num(now[1]) : gain ? before + num(gain[1]) : st.id === 'ecs' ? Math.min(HMAX, before * 2) : before + known;
+      D.happy = Math.min(HMAX, h);
+      if (st.id === 'xan') { D.e = Math.min(CAP, D.e + 250); J.eTop = Math.max(J.eTop || 0, D.e); J.xanT = Date.now(); J.xanE = D.e; }
+      if (st.id === 'con') D.e = Math.max(0, D.e - 5);
+      if (counting()) { J.h = D.happy; J.e = D.e; }
+    }
+    if (st.id === 'ecs') { J.preEcs = before; J.ok.ecs = true; J.ecsHappy = D ? D.happy : 0; if (D) { J.eEcs = D.e; J.eEcsExact = true; } }
+    lg(`${st.id} ${used(st.id)} ok · E ${D ? D.e : '?'} · happy ${D ? D.happy : '?'}${now || gain ? '' : ' (calculated)'}`);
     if (D) save('data', D);
     saveJ(); say(text || `${st.item} used.`);
-    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), st.id === 'candy' || st.id === 'con' ? 4000 : 1200);   // read energy/happy/cooldowns after a short pause
-    render();
+    if (!counting()) { clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1200); }
+    track(); render();
   }
+  // the request may or may not have reached Torn (no answer, page closed) – never guess, tell the user
+  function unsure(id, txt) { J.pend = null; J.unsure = true; J.pressT = Date.now(); saveJ(); lg(`${id} NO ANSWER ${String(txt || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)}`); render(); }
   // 0.1.10: one click = the same request Torn's Points page sends for «Refill Energy Bar» (30 points)
   async function useRefill() {
     if (using) return;
-    using = true; say('Refilling energy (30 points) …');
+    using = true; say('Refilling energy (30 points) …'); J.pend = { id: 'ref', t: Date.now() }; saveJ();
     let r, txt = '';
-    try { const fd = new FormData(); fd.append('key', 'refillEnergy'); txt = await (await fetch(`https://www.torn.com/page.php?sid=pointsBuildingExchange&rfcv=${rfc()}`, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text(); r = JSON.parse(txt); }
+    try { const fd = new FormData(); fd.append('key', 'refillEnergy'); txt = await (await fetchT(`https://www.torn.com/page.php?sid=pointsBuildingExchange&rfcv=${rfc()}`, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'x-requested-with': 'XMLHttpRequest' } })).text(); r = JSON.parse(txt); }
     catch (e) { r = null; }
-    using = false;
+    using = false; J.pend = null; if (!r) { unsure('ref', txt); return say('Torn did not answer. It was not counted – wait a minute and press ⟳ to check.', true); }
     const err = r && String(r.error || r.msg || r.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!r || !r.success) { J.refFail = true; saveJ(); render(); return say(`Refill did not go through${err ? ': ' + err : ''}. Use Torn's Points page – the button now opens it.`, true); }
+    if (!r.success) { lg(`refill NO: ${(err || '').slice(0, 90)}`); J.refFail = true; saveJ(); render(); return say(`Refill did not go through${err ? ': ' + err : ''}. Use Torn's Points page – the button now opens it.`, true); }
     J.ok = J.ok || {}; J.loc = J.loc || {}; J.ok.gym = true; J.ok.ref = true; J.loc.ref = 1;
     if (D) { D.e = Math.max(D.e, D.emax || 150); if (r.points != null) D.points = +r.points; save('data', D); }
+    J.e = D ? D.e : 150; J.refT = J.pressT = Date.now(); lg(`refill ok · E ${J.e}`);
     saveJ(); say('Energy refilled – train the rest in the gym.');
-    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1500);
-    render();
+    track(); render();
   }
   // 0.1.18: one click = one training – the same request Torn's own TRAIN button sends (gym.php?step=train, JSON
   // {step, stat, repeats}). repeats = all your energy ÷ the gym's energy per train. Nothing is retried by itself.
   async function useTrain(st) {
     if (using) return;
-    liveBars();
     const ept = ePerTrain(), n = Math.floor(E() / ept);
-    if (n < 1) return say(`Not enough energy to train (${ept}E per train).`, true);
-    using = true; say(`Training ${STATS[st.stat]} – ${fmt(n * ept)}E …`);
+    if (n < 1) return say(`Jumpy counts ${fmt(E())}E – not enough for one train (${ept}E). Press ⟳ to read again, or ✓ if you are finished.`, true);
+    using = true; J.pend = { id: st.id, t: Date.now() }; saveJ(); say(`Training ${STATS[st.stat]} – ${fmt(n * ept)}E …`);
     let r, txt = '';
     try {
-      txt = await (await fetch(`https://www.torn.com/gym.php?step=train&rfcv=${rfc()}`, { method: 'POST', credentials: 'same-origin',
+      txt = await (await fetchT(`https://www.torn.com/gym.php?step=train&rfcv=${rfc()}`, { method: 'POST', credentials: 'same-origin',
         headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ step: 'train', stat: st.stat, repeats: n }) })).text();
       r = JSON.parse(txt);
     } catch (e) { r = null; }
-    using = false;
+    using = false; J.pend = null; if (!r) { unsure(st.id, txt); return say('Torn did not answer. It was not counted – wait a minute and press ⟳ to check.', true); }
     const m = r ? plain(r.gainMessage || r.message || r.text || r.error || '') : '';
-    if (!r || !r.success) { render(); return say(`Training did not go through${m ? ': ' + m.slice(0, 160) : ''}. Press again, or train on Torn's gym page.`, true); }
-    J.ok = J.ok || {}; J.ok[st.id] = true; J.trained = J.trained || {}; J.trained[st.stat] = (J.trained[st.stat] || 0) + (+r.energySpent || n * ept);
+    if (!r.success) { lg(`${st.id} NO: ${m.slice(0, 90)}`); J.no = { id: st.id, m: m.slice(0, 140) }; saveJ(); render(); return say(`Training did not go through${m ? ': ' + m.slice(0, 160) : ''}. Press again, or train on Torn's gym page.`, true); }
+    J.ok = J.ok || {}; J.trained = J.trained || {}; J.trained[st.stat] = (J.trained[st.stat] || 0) + (+r.energySpent || n * ept);
     if (D) {
       const nv = r.stat && r.stat.newValue != null ? +String(r.stat.newValue).replace(/,/g, '') : NaN;
-      if (!isNaN(nv)) D.stats[st.stat] = nv;
+      if (!isNaN(nv)) { D.stats[st.stat] = nv; J.seen = J.seen || {}; J.seen[st.stat] = nv; } else J.noNv = true;
       const e = r.energy != null ? val(r.energy) : NaN; D.e = !isNaN(e) && typeof r.energy !== 'object' ? e : (r.energy && r.energy.available != null ? +r.energy.available : Math.max(0, D.e - (+r.energySpent || n * ept)));
-      if (st.id === 'gym') J.ptsGym = D.points;
-      J.eGuard = Date.now() + 60000; J.eGuardE = D.e; J.eGuardP = D.points; J.eMin = D.e;   // 0.1.19: Torn's API/sidebar can still show the old energy for a while
+      J.e = D.e; J.pressT = J.gymT = Date.now(); D.raw = null;
+      if (D.e < ept) J.ok[st.id] = true;                         // energy left (more than Jumpy counted): the button stays for the rest
+      lg(`${st.id} ok · used ${r.energySpent != null ? r.energySpent : '?'}E · left ${D.e}E · ${m.slice(0, 80)}`);
       save('data', D);
     }
     saveJ(); say(m || `${STATS[st.stat]} trained.`);
-    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1500);
     track(); render();
   }
   let nowId = '', nowSince = 0;
@@ -610,16 +692,16 @@
     } catch (e) { fail = 'could not reach Torn'; }
     using = false;
     if (fail) { say(`Job points: ${fail}. You can use them on Torn's job page (→ Job tab).`, true); return render(); }
-    J.ok = J.ok || {}; J.ok.perk = true; J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active';
+    J.ok = J.ok || {}; if (J.phase === 'stacking') goActive(); J.ok.perk = true; J.ok.xan = true;
+    J.h = D.happy = Math.min(HMAX, D.happy + plan().jp.h); J.pressT = Date.now(); lg(`job points ok · happy ${J.h} (calculated)`);
     saveJ(); say(msgs.join(' · ') || 'Job points used.');
-    clearTimeout(refreshT); refreshT = setTimeout(() => refresh(false), 1200);
     render();
   }
   let armId = '', armT = 0, pressUntil = 0, stepLockUntil = 0, shownId = '', flashT = 0;
   // mark every step before this one as done (skip ahead, ✓)
   function closeBefore(id) {
     J.ok = J.ok || {};
-    if (id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active'; }
+    if (id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') goActive(); }
     const P = plan(); for (const st of P.steps) { if (st.id === id) break; J.ok[st.id] = true; }
     const order = P.steps.map(x => x.id), ci = order.indexOf('candy'), di = order.indexOf('dvd'), ii = order.indexOf(id);
     if (ci >= 0 && ii > ci && J.nC == null) J.nC = (J.used && J.used.candy) || 0;
@@ -630,13 +712,18 @@
     if (id !== nowId || Date.now() - nowSince < 1500) { render(); return say('The green step just changed – press ✓ again if you meant it.', true); }
     if (id === 'ecs' && !confirm('Mark Ecstasy as taken without using it from Jumpy?')) return;
     J.ok = J.ok || {}; J.ok[id] = true;
-    if (id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') J.phase = 'active'; }
+    if (id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') goActive(); }
     const P = plan(); for (const st of P.steps) { if (st.id === id) break; J.ok[st.id] = true; }
     const order = P.steps.map(x => x.id), ci = order.indexOf('candy'), di = order.indexOf('dvd'), ii = order.indexOf(id);
     if (ci >= 0 && ii >= ci && J.nC == null) J.nC = (J.used && J.used.candy) || 0;
     if (di >= 0 && ii >= di && J.nD == null) J.nD = (J.used && J.used.dvd) || 0;
-    if (id === 'ecs' && D) J.ecsHappy = D.happy;
-    if (id === 'gym' && D) J.ptsGym = D.points;
+    if (counting() && D) {
+      if (id === 'ecs') { J.h = Math.min(HMAX, J.h * 2); J.ecsHappy = J.h; }
+      if (id === 'gym' || id === 'gym2') { J.e = 0; J.gymT = Date.now(); }
+      if (id === 'ref') { J.e = J.lock.emax; J.refT = Date.now(); }
+      D.raw = null; overlay();
+    }
+    lg(`✓ ${id} marked done by you`);
     track(); saveJ(); render();
   }
   function closeJump() { J = { phase: 'idle', fresh: true }; saveJ(); say('Jump closed. The Next jump box counts down.'); render(); }
@@ -739,6 +826,7 @@
   function toggle() { ui.open = !ui.open; if (ui.open) ui.min = onGym() && J.phase !== 'idle' && J.phase !== 'done'; saveUi(); render(); if (ui.open && key && age() > 60) refresh(); }
 
   function render() {
+    if (!J.fresh) syncJ();                                    // 0.1.21: always draw the newest saved step
     build();
     const w = document.getElementById('jpy'); if (!w) return;
     w.classList.toggle('open', !!ui.open); w.classList.toggle('min', !!ui.min); w.classList.toggle('setting', setOpen);
@@ -806,15 +894,18 @@
     // 0.1.18: one main button – it changes to the next step after every press
     if (running && cur) {
       const st = cur, i = firstOpen, why = lockReason(st), tw = !why ? tickWarn(P, st) : null;
-      const atT = st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
+      const atT = !J.lock && st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
       const cls = atT || tw ? 'warn' : why ? 'lock' : st.nav ? 'nav' : 'go';
       let cnt = '';
       if (st.id === 'xan') cnt = `${used('xan')} of ${st.of} · ${fmt(E())} / ${fmt(P.stackE)} energy`;
-      else if (st.id === 'con') cnt = `${conUsed() ? `${conUsed()} of ` : ''}~${st.of} uses · happy ${fmt(D ? D.happy : 0)} / ${fmt(P.target)}`;
+      else if (st.id === 'con') cnt = `${conUsed()} of ${J.lock ? '' : '~'}${st.of} · happy ${fmt(D ? D.happy : 0)}`;
       else if (st.act === 'train') cnt = `${fmt(E())}E → ${fmt(Math.floor(E() / ePerTrain()))} trains`;
       else if (st.of > 1) cnt = `${used(st.id)} of ${st.of}`;
-      const label = atT ? '✔ AT TARGET – TAKE ECSTASY NEXT' : st.btn + (st.of > 1 && st.id !== 'xan' && st.id !== 'con' ? ` (${used(st.id) + 1}/${st.of})` : st.id === 'xan' ? ` (${Math.min(st.of, used('xan') + 1)}/${st.of})` : st.id === 'con' ? ` (${conUsed() + 1}/~${st.of})` : '');
+      const label = atT ? '✔ AT TARGET – TAKE ECSTASY NEXT' : st.btn + (st.of > 1 && st.id !== 'xan' && st.id !== 'con' ? ` (${used(st.id) + 1}/${st.of})` : st.id === 'xan' ? ` (${Math.min(st.of, used('xan') + 1)}/${st.of})` : st.id === 'con' ? ` (${conUsed() + 1}/${J.lock ? '' : '~'}${st.of})` : '');
       if (st.id !== shownId) { if (shownId) { stepLockUntil = Date.now() + 1000; flashT = Date.now(); setTimeout(render, 1050); } shownId = st.id; }
+      if (J.unsure || (J.pend && !using && Date.now() - J.pend.t > 1500)) h += '<div class="warnbox" role="alert">⚠ <b>Torn did not answer the last press</b>, so it was not counted. Wait a minute, then press ⟳ – Jumpy reads Torn once and corrects the count.</div>';
+      if (J.no && J.no.id === st.id) h += `<div class="warnbox" role="alert">⚠ <b>Torn said no:</b> ${esc(J.no.m || 'no reason given')}<br>Already done outside Jumpy? Press ⟳ to count it, or ✓ to go to the next step.</div>`;
+      if (J.tickLost) h += `<div class="warnbox" role="alert">⚠ <b>The quarter-hour tick passed before Ecstasy.</b> About ${fmt(J.tickLost)} happy was lost. The counts are still right, but the gain will be lower.</div>`;
       const fresh = Date.now() - flashT < 1000;
       h += `<div class="nowbox${fresh ? ' fresh' : ''}"><div class="pr">Step ${i + 1} of ${P.steps.length} · <b>${esc(st.nm)}</b>${cnt ? ` · ${cnt}` : ''}</div>
         <div class="row"><button class="act big ${cls}" data-a="step" data-id="${st.id}" ${why ? 'aria-disabled="true"' : ''}>${label}</button><button class="ok" data-a="done" data-id="${st.id}" title="Mark this step done (skip)">✓</button></div>
@@ -822,7 +913,7 @@
     }
     h += `<details class="all"${ui.all ? ' open' : ''}><summary data-a="allsteps">Show all steps</summary><div class="steps">${P.steps.map((st, i) => {
       const dn = !idle && stepDone(st), now = i === firstOpen, later = idle || (firstOpen >= 0 && i > firstOpen), why = dn || later ? '' : lockReason(st);
-      const atT = st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
+      const atT = !J.lock && st.id === 'con' && D && D.happy >= P.target && !(J.ok && J.ok.ecs);
       const tw = now && !why ? tickWarn(P, st) : null;
       const cls = dn ? 'fin' : later ? 'lock' : atT || tw ? 'warn' : why ? 'lock' : st.nav ? 'nav' : 'go';
       let cnt = '';
@@ -870,6 +961,7 @@
         ${cfg.co !== 'none' ? `★ ${sel('stars', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cfg.stars)}` : ''}</label>
       <label><input type="checkbox" data-c="coAuto" ${cfg.coAuto ? 'checked' : ''}> Read job and stars from the API${D && D.jobName ? ` <span class="hint">(${esc(D.jobName)})</span>` : ''}</label>
       <div><b>What this gives your jumps</b><ul>${j.sp.map(x => cfg.stars >= x.s ? `<li>${x.n}: +${fmt(x.h)} happy per ${x.c} JP</li>` : `<li class="hint">${x.n} needs ${x.s}★</li>`).join('')}${j.pv.map(x => cfg.stars >= x.s ? `<li>${x.t}</li>` : `<li class="hint">${x.t.split(':')[0]} needs ${x.s}★</li>`).join('')}${!j.sp.length && !j.pv.length ? '<li class="hint">Nothing that helps a happy jump.</li>' : ''}</ul></div>
+      <details class="adv"><summary>Log (for error reports)</summary><button data-a="copylog">📋 Copy log</button> <span class="hint">the last 120 presses and answers – stays in your browser, never contains your key</span><textarea id="jpy-log" readonly rows="6" style="width:100%;margin-top:5px;background:#111;color:#bbb;border:1px solid #444;font:11px monospace">${esc(LOG.slice(-120).join('\n'))}</textarea></details>
       <details class="adv"><summary>Advanced</summary>
         <label>Faction Voracity ${sel('vor', [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50], cfg.vor)} % <span class="hint">candy happy</span></label>
         <label><input type="checkbox" data-c="wdd" ${cfg.wdd ? 'checked' : ''}> World Diabetes Day (candy ×3)</label>
@@ -877,6 +969,15 @@
       <button class="act go" data-a="set" style="justify-self:start">✓ Done – back to the jump</button></div>`;
   }
 
+  async function readAgain() {
+    if (using) return;
+    if (counting()) {
+      const w = Math.ceil(((J.pressT || 0) + LAG - Date.now()) / 1000);
+      if (w > 0) return say(`Torn's API can still show old numbers after your last press – read again in ${w} s. The counts here are right for everything you did in Jumpy.`);
+    }
+    say('Reading Torn …'); if (busy) await busyP;          // a read already running does not correct the counts – start a new one
+    const good = await refresh(true, true); if (good) say('Read from Torn.');
+  }
   function onClick(ev) {
     const el = ev.target.closest('[data-a]'); if (!el) return;
     const a = el.dataset.a, id = el.dataset.id;
@@ -893,7 +994,8 @@
       case 'set': setOpen = !setOpen; return render();
       case 'min': ui.min = !ui.min; saveUi(); return render();
       case 'expand': ui.min = false; saveUi(); return render();
-      case 'ref': return refresh(true);
+      case 'ref': return readAgain();
+      case 'copylog': { const t = `Jumpy ${VERSION}${IS_PDA ? ' PDA' : ''}\n` + LOG.join('\n'); const ta = document.getElementById('jpy-log'); if (ta) { ta.value = t; ta.focus(); ta.select(); } try { if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Log copied.'), () => {}); } catch (e) { } return; }
       case 'tos': tosOpen = !tosOpen; return render();
       case 'savekey': { const v = (document.getElementById('jpy-key').value || '').trim(); if (!/^[A-Za-z0-9]{16}$/.test(v)) return say('A Torn API key is 16 letters and numbers.', true); key = v; save('key', v); say('Key saved – reading your data …'); render(); return refresh(true); }
       case 'delkey': if (!confirm('Remove the API key from Jumpy?')) return; key = ''; save('key', ''); D = null; save('data', null); return render();
@@ -925,10 +1027,17 @@
   /* =====================================================================
    *  START
    * ===================================================================*/
-  build(); render();
+  if (J.phase === 'active' && J.lock) lg(`page opened · step ${(plan().steps.find(x => !stepDone(x)) || {}).id || '-'}${J.pend ? ' · a press had no answer' : ''}`);
+  overlay(); build(); render();
   if (key) setTimeout(() => refresh(false), 1500);
   let lastHref = location.href;
+  let lastTick = Math.floor(Date.now() / 900000);
   setInterval(() => {
+    const tk = Math.floor(Date.now() / 900000);
+    if (tk !== lastTick) {                                     // happy above max falls to max at xx:00/15/30/45
+      lastTick = tk; syncJ();
+      if (counting() && D && D.hmax && J.h > D.hmax && J.tickN !== tk) { const lost = J.h - D.hmax; J.tickN = tk; J.h = D.hmax; overlay(); lg(`TICK: ${lost} happy lost`); if (!J.ok.ecs) J.tickLost = (J.tickLost || 0) + lost; saveJ(); if (ui.open && !setOpen) render(); }
+    }
     build();
     if (location.href !== lastHref) { lastHref = location.href; if (ui.open) render(); }
     if ((J.phase === 'stacking' || J.phase === 'active') && liveBars()) { syncJ(); track(); if (ui.open && !setOpen) render(); else if (!ui.open) build(); }
@@ -939,7 +1048,7 @@
   setInterval(() => {
     if (!key || document.hidden) return;
     const running = J.phase === 'stacking' || J.phase === 'active';
-    const fast = running && J.ok && J.ok.ecs && !J.ok.gym2;     // 0.1.10: gym/refill steps follow your energy every 6 s
+    const fast = counting() && J.ok.ecs && !J.trained && cfg.stat === 'manual';   // training on Torn's own page: follow the energy every 6 s
     if (age() >= (fast ? 6 : running ? 20 : 300)) refresh(false);
     else if (ui.open && !setOpen && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#jpy'))) render();
   }, 5000);
