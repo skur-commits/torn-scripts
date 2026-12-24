@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Toppzy Manager
 // @namespace    toppzy.torn
-// @version      0.4.4
+// @version      0.4.5
 // @description  Shopkeeper – bazaar manager for Torn: overview of everything in your bazaar (also sold-out items), price suggestions from the Item Market and bazaars (bazaar prices via weav3r.dev), a safety floor you choose (% of market value, shop price, price paid abroad), fixed prices per item, and changes you can prepare anywhere – even while flying. One click = one action: the script only fills fields, you always press Torn's own buttons.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  const VERSION = '0.4.4';
+  const VERSION = '0.4.5';
 
   /* =====================================================================
    *  SETTINGS
@@ -98,6 +98,8 @@
   let abroad = load('abroad', {});        // id -> {cost, t}
   if (load('abroadFix', '') !== '0.4.4') { abroad = {}; save('abroad', abroad); save('abroadFix', '0.4.4'); }   // 0.4.4: old capture could store a wrong price (e.g. 640k on Whale Meat) – start fresh
   let bazaar = load('bazaar', { open: null, t: 0 });
+  // 0.4.5: automatic prices left on items you neither sell nor own are dropped (your own prices stay)
+  for (const id in items) { const t = items[id], pl = t.plan; if (pl && pl.price && !pl.locked && !(t.bzQty > 0) && !(t.inv > 0) && !(pl.add > 0)) { delete pl.price; delete pl.priceRef; } }
   let planBazaar = load('planBazaar', null);   // 'open' | 'close' | null
   let flow = load('flow', null);              // {steps:[...], i}
   let lastRun = load('lastRun', 0);
@@ -206,13 +208,13 @@
   async function fetchPrice(id, force) {
     const c = prices[id];
     if (!force && c && Date.now() - c.t < cfg.cacheMin * 60000) return c;
-    const p = { t: Date.now(), imList: [], bzList: [], bzAvg: 0, mv: 0, bzOk: false };
+    const p = { t: Date.now(), imList: [], bzList: [], bzAvg: 0, mv: 0, bzOk: false }, old = c && Date.now() - (c.okT || c.t) < 24 * 3600000 ? c : null; let failed = false;
     try {
       const j = await torn(`market/${id}/itemmarket?limit=20`, 'Item Market prices');
       const m = j.itemmarket || {};
       p.imList = (m.listings || []).filter(x => x.price > 0).map(x => x.price).sort((a, b) => a - b).slice(0, 10);
       p.mv = +(m.item && m.item.average_price) || 0;
-    } catch (e) { if ([2, 7, 16].includes(e.code)) throw e; }
+    } catch (e) { if ([2, 7, 16].includes(e.code)) throw e; failed = true; if (old) { p.imList = old.imList || []; p.mv = old.mv || 0; } }
     if (cfg.useWeav3r) {
       try {
         const w = await weav3r(id);
@@ -220,8 +222,10 @@
         p.bzAvg = +w.bazaar_average || 0;
         if (!p.mv && w.market_price) p.mv = +w.market_price;
         p.bzOk = true;
-      } catch (e) { }
+      } catch (e) { if (old && old.bzOk) { p.bzList = old.bzList || []; p.bzAvg = old.bzAvg || 0; p.bzOk = true; failed = true; } }
     }
+    // 0.4.5: no answer → keep the last good numbers (max 24 h) and try again in a minute
+    p.okT = failed ? (old ? (old.okT || old.t) : 0) : p.t; if (failed) p.t = Date.now() - cfg.cacheMin * 60000 + 60000;
     prices[id] = p;
     return p;
   }
@@ -281,7 +285,6 @@
   const lowestOther = p => p ? minPos([nth(p.imList, 0), nth(p.bzList, 0)]) : 0;
   function status(it) {
     const p = prices[it.id];
-    if (it.bzQty > 0 && bazaar && bazaar.open === false) return { k: 'closed', txt: 'Bazaar closed', col: '#999' };
     const shop = shopOf(it), lo0 = lowestOther(p);
     if (!isUnique(it) && shop && lo0 && lo0 <= shop && (it.bzQty > 0 || it.inv > 0)) return { k: 'shop', txt: `Sell to shop ${fmt(shop)}`, col: '#b48ae0' };
     if (!it.bzQty) return { k: 'sold', txt: 'Sold out' + (it.inv > 0 ? ` · ${it.inv} in inv` : '') + (it.soldOutAt ? ` · ${ago(it.soldOutAt)}` : ''), col: '#3d85c6' };
@@ -289,6 +292,9 @@
     if (isUnique(it)) return { k: 'ok', txt: 'Manual price', col: '#999' };
     const lo = lowestOther(p);
     if (lo && it.bzPrice > lo) return { k: 'under', txt: 'Undercut', col: '#e6b800' };
+    // 0.4.5: your strategy would ask at least 1 % more (and it is worth something) → you are selling too cheap
+    const sug = suggest(it, p), more = (sug - it.bzPrice) * it.bzQty;
+    if (sug >= it.bzPrice * 1.01 && more >= 1000) return { k: 'cheap', txt: `Too cheap · +${fmt(more)}`, col: '#f6b26b' };
     if (lo) return { k: 'ok', txt: 'Lowest', col: '#6aa84f' };
     return { k: 'ok', txt: '–', col: '#555' };
   }
@@ -303,7 +309,7 @@
     let price = 0, qty = 0, rem = 0, priceOut = 0, priceNoQty = 0;
     for (const id in items) {
       const it = items[id], p = it.plan || {};
-      if (p.price) { price++; if (it.bzQty > 0) priceOut++; else if (!(addOf(it) > 0)) priceNoQty++; }
+      if (p.price) { if (it.bzQty > 0) { price++; priceOut++; } else if (addOf(it) > 0) price++; else if (p.locked) priceNoQty++; }   // 0.4.5: only what reaches Torn is counted
       if (addOf(it) > 0) qty++; if (p.remove) rem++;
     }
     const fM = cfg.direct ? Object.values(formManage()).filter(f => f.changed).length : 0, fA = cfg.direct ? formAdd().length : 0;
@@ -358,7 +364,7 @@
     await fetchInvValues([...new Set([...Object.keys(items), ...(scanAll ? Object.keys(inv) : [])])]);
     if (scanAll) { invAll = inv; invAllT = Date.now(); save('invAll', { t: invAllT, inv }); }
     else if (invAll) { for (const id in items) if (invAll[id] || items[id].inv) { if (!invAll[id]) invAll[id] = { id, name: items[id].name, type: items[id].type, amount: 0 }; invAll[id].amount = items[id].inv || 0; } save('invAll', { t: invAllT, inv: invAll }); }   // keep the kept list in step for your bazaar items
-    const ids = Object.keys(items); let i = 0;
+    const ids = Object.keys(items).filter(id => { const t = items[id]; return t.bzQty > 0 || t.inv > 0 || t.fresh || (t.plan && t.plan.locked); }); let i = 0;   // 0.4.5: sold out and none in inventory → no price check
     for (const id of ids) { i++; setStatus(`Prices ${i}/${ids.length} …`); await fetchPrice(id, force); }
     lastRun = Date.now(); save('lastAuto', Date.now()); setStatus('');
   });
@@ -371,8 +377,8 @@
     try {
       await ensureMe(); await fetchBazaar();
       const cats = [...new Set(Object.values(items).map(t => t.type).filter(Boolean))];
-      const inv = await fetchInventory(cats);
-      for (const id in items) items[id].inv = inv[id] ? inv[id].amount : 0;
+      const inv = await fetchInventory(cats), failed = inv.__failed || [];
+      for (const id in items) if (!failed.some(f => f.c === items[id].type)) items[id].inv = inv[id] ? inv[id].amount : 0;   // 0.4.5: no answer ≠ empty
     } catch (e) { }
     busy = false; persist(); render();
   }
@@ -564,12 +570,13 @@
     let n = 0;
     for (const it of Object.values(items)) {
       if (isUnique(it) || (it.plan && it.plan.locked) || (it.plan && it.plan.remove)) continue;
+      if (!it.bzQty && !(it.inv > 0)) { if (it.plan && it.plan.price) setPlanPrice(it, 0); continue; }   // 0.4.5: nothing to sell – no price needed
       if (onlyEmpty && it.bzQty) continue;
       if (it.bzQty && cfg.manageMode === 'undercut' && status(it).k !== 'under') continue;
       const v = suggest(it, prices[it.id]);
       if (!v) continue;
       if (it.bzQty && v === it.bzPrice) { if (it.plan && it.plan.price && !it.plan.locked) setPlanPrice(it, 0); continue; }
-      setPlanPrice(it, v, false); n++;
+      setPlanPrice(it, v, false); if (onlyEmpty || it.bzQty > 0 || addOf(it) > 0) n++;
     }
     return n;
   }
@@ -620,7 +627,7 @@
   const sends = it => it.bzQty > 0 || addOf(it) > 0;      // 0.4.2: only these reach Torn on Apply
   async function actApply2(lowOk) {
     const c = planCounts();
-    if (!c.total) return toast('No changes to apply.');
+    if (!c.total) return toast(c.priceNoQty ? 'Nothing to send – you set a price on a sold-out item, but no «Add from inv».' : 'No changes to apply.');
     if (!key) return askKey();
     if (!lowOk) {                                   // price below floor → confirm first (one click in the panel, nothing in Torn)
       const low = Object.values(items).filter(it => lowPrice(it) && !(it.plan && it.plan.remove));
@@ -773,6 +780,7 @@
       const stacks = inv.filter(x => String(x.itemID || x.ID) === String(it.id) && !+x.equiped && !+x.untradable && !used.has(x.armoryID));
       const have = stacks.reduce((t, x) => t + (+x.Qty || 0), 0);
       let q = addOf(it, have); if (!(q > 0)) continue;
+      if (!it.plan.price && !(it.bzQty > 0)) await fetchPrice(it.id, false);          // 0.4.5: never list with an old suggestion
       const pr = (it.plan.price) || (it.bzQty > 0 ? it.bzPrice : 0) || suggest(it, prices[it.id]) || it.bzPrice || 0;
       if (!pr) { noPrice.push(it.name); continue; }
       let added = 0;
@@ -1029,7 +1037,7 @@
     #tbm table.simple th.stc{font-size:0}
     #tbm table.simple .add{display:block;margin:0}
   }`;
-  let tab = 'items', lastTab = 'items', filter = 'all', msg = '', msgErr = false, openCard = null, guardState = null, lowState = null;
+  let tab = 'items', lastTab = 'items', filter = 'sale', msg = '', msgErr = false, openCard = null, guardState = null, lowState = null;
 
   const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9h18v1.5a2.5 2.5 0 0 1-4.5 1.5 2.5 2.5 0 0 1-4.5 0 2.5 2.5 0 0 1-4.5 0A2.5 2.5 0 0 1 3 10.5z"/><path d="M5 13v7h14v-7"/><path d="M10 20v-4h4v4"/></svg>`;
 
@@ -1066,7 +1074,8 @@
   function setStatus(s) { msg = s; msgErr = false; const e = document.getElementById('tbm-msg'); if (e) { e.textContent = s; e.className = 'msg'; } }
   function toast(s, err) { msg = s; msgErr = !!err; const e = document.getElementById('tbm-msg'); if (e) { e.textContent = s; e.className = 'msg' + (err ? ' err' : ''); } }
   function badge() {
-    const n = Object.values(items).filter(it => ['under', 'sold', 'shop'].includes(status(it).k)).length;
+    // 0.4.5: only items in your bazaar where something should be done: a shop pays more, too cheap, or undercut and your strategy would go lower
+    const n = Object.values(items).filter(it => { if (!(it.bzQty > 0)) return false; const k = status(it).k; if (k === 'under') { const v = suggest(it, prices[it.id]); return v > 0 && v < it.bzPrice; } return k === 'shop' || k === 'cheap'; }).length;
     const e = document.querySelector('#tbm-btn .tbm-badge'); if (e) { e.textContent = n; e.style.display = n ? 'block' : 'none'; }
   }
   function askKey() { if (tab !== 'key') { if (tab !== 'set') lastTab = tab; tab = 'key'; } else tab = lastTab || 'items'; openPanel(); }
@@ -1102,6 +1111,7 @@
     const all = Object.values(items);
     const value = all.reduce((s, t) => s + (t.bzQty || 0) * (t.bzPrice || 0), 0);
     const c = planCounts(), mode = pageMode(), simple = cfg.view !== 'advanced';
+    for (const t of all) if (t.fresh && t.bzQty > 0) delete t.fresh;
     const forSale = all.filter(t => t.bzQty > 0).length, empty = all.length - forSale;
     const bz = bazaar.open == null ? '' : bazaar.open ? '<span class="bz" style="background:#6aa84f">🟢 Open</span>' : '<span class="bz" style="background:#e06666">🔴 Closed</span>';
     const oldBody = w.querySelector('.body.main'), keep = oldBody ? { t: oldBody.scrollTop, l: oldBody.scrollLeft, tab: w.dataset.tab } : null;
@@ -1118,7 +1128,7 @@
         <span class="ad">· Like the script? Send a Xanax to <a href="https://www.torn.com/profiles.php?XID=4422625" target="_blank">Toppzy [4422625]</a></span>
         <span class="seg"><button data-a="view" data-v="simple" class="${simple ? 'on' : ''}" title="Only the main numbers">Simple</button><button data-a="view" data-v="advanced" class="${simple ? '' : 'on'}" title="All prices and details">Advanced</button></span>
         ${bz}
-        <button data-a="refresh" class="rf" title="Refresh prices – reloads your bazaar, inventory and fresh Item Market + bazaar prices for every item in your bazaar list"><span class="rfi">⟳</span> ${ago(lastRun)}</button>
+        <button data-a="refresh" class="rf" title="Refresh prices – reloads your bazaar, inventory and fresh Item Market + bazaar prices for everything you have in your bazaar or inventory"><span class="rfi">⟳</span> ${ago(lastRun)}</button>
         <button data-a="settings" class="ico gear-btn ${tab === 'set' ? 'on' : ''}" title="Settings">⚙️</button><button data-a="key" class="ico ${tab === 'key' ? 'on' : ''}" title="API key and Terms of Service">🔑</button><button data-a="min" class="ico" title="${minimized ? 'Show the whole panel' : 'Minimize – see the Torn page; Save/Add/Confirm buttons stay visible'}">${minimized ? '▢' : '▁'}</button><button data-a="close" class="ico" title="Close">✕</button>
       </header>
       <div class="bar">
@@ -1132,16 +1142,17 @@
         <button data-a="tornconfirm" class="g big" title="Presses Torn's own CONFIRM button once">✔ CONFIRM ${pendingConfirm.step === 'add' ? 'ADD' : ''}</button><span class="hint">(or press Torn's CONFIRM / Cancel on the page)</span></div>` : flow ? `<div class="flow">▶ Applying changes – step ${flow.i + 1} of ${flow.steps.length}: <b>${stepName[flow.steps[flow.i]]}</b>
         ${mode === flow.steps[flow.i] ? (pendingSave === mode ? `<button data-a="tornsave" class="g big" title="Presses Torn's own ${SAVE_BTN[mode].replace(/^\S+\s/, '')} button once">${SAVE_BTN[mode]}</button><span class="hint">(or ${SAVE_TXT[mode]})</span>` : `<span>– ${SAVE_TXT[flow.steps[flow.i]]}.</span>`) : `<button data-a="next" class="y">Go to step ${flow.i + 1}</button>`}
         <button data-a="cancelflow">Cancel</button></div>` : (pendingSave && pendingSave === mode ? `<div class="flow">Ready on this page: <button data-a="tornsave" class="g big" title="Presses Torn's own button once">${SAVE_BTN[mode]}</button><span class="hint">(or ${SAVE_TXT[mode]})</span></div>` : '')}
+      ${bazaar.open === false && value > 0 && tab === 'items' && planBazaar !== 'open' ? `<div class="flow" style="background:#4a1010;color:#ffd5d5">🔴 <b>Your bazaar is closed.</b> Items for ${fmt(value)} are not for sale. <button data-a="bzopen" class="g">🔓 Open bazaar</button><span class="hint">checked ${ago(bazaar.t)}</span></div>` : ''}
       ${direct ? viewDirect() : ''}
       ${lowState ? viewLow() : ''}
       ${guardState ? viewGuard() : ''}
       <div class="bar">
-        <button data-tab="items" class="${tab === 'items' ? 'on' : ''}" title="The items in your bazaar list – also the ones at 0">🏪 Bazaar list (${all.length})</button>
+        <button data-tab="items" class="${tab === 'items' ? 'on' : ''}" title="What is in your bazaar now – sold-out items are under «Sold out»">🏪 Bazaar list (${forSale})</button>
         <button data-tab="inv" class="${tab === 'inv' ? 'on' : ''}" title="Add new items from your inventory to your bazaar list">➕ Add from inventory</button>
         ${tab === 'items' ? `<span class="sp hint">Show:</span>
-          <button data-f="all" class="${filter === 'all' ? 'on' : ''}">All (${all.length})</button>
-          <button data-f="sale" class="${filter === 'sale' ? 'on' : ''}">For sale (${forSale})</button>
-          <button data-f="empty" class="${filter === 'empty' ? 'on' : ''}">Empty (${empty})</button>` : tab === 'set' ? '<span class="sp hint">⚙ Settings – press ⚙ again to go back</span>' : tab === 'key' ? '<span class="sp hint">🔑 API key – press 🔑 again to go back</span>' : ''}
+          <button data-f="sale" class="${filter === 'sale' ? 'on' : ''}" title="What is in your bazaar now, plus changes waiting for ▶ Apply">In bazaar (${forSale})</button>
+          <button data-f="empty" class="${filter === 'empty' ? 'on' : ''}" title="Sold out – kept so 📦 Fill all can refill them and your own prices are remembered">Sold out (${empty})</button>
+          <button data-f="all" class="${filter === 'all' ? 'on' : ''}">All (${all.length})</button>` : tab === 'set' ? '<span class="sp hint">⚙ Settings – press ⚙ again to go back</span>' : tab === 'key' ? '<span class="sp hint">🔑 API key – press 🔑 again to go back</span>' : ''}
       </div>
       <div class="body main">${tab === 'items' ? viewItems() : tab === 'inv' ? viewInv() : tab === 'key' ? viewKey() : viewSet()}</div>
       <div class="foot"><span>In bazaar: <b style="color:#fff">${fmt(value)}</b></span>
@@ -1190,14 +1201,18 @@
   }
   function savedTick() { msg = '✓ Saved'; msgErr = false; setTimeout(() => { if (msg === '✓ Saved') { msg = ''; const e = document.getElementById('tbm-msg'); if (e) e.textContent = ''; } }, 1500); }
 
+  // 0.4.5: the list shows what is in your bazaar now – plus items with a refill/removal waiting for Apply and items you just added.
+  // Sold-out items are kept (own prices, floors, Fill all) but live under «Sold out».
+  const inList = it => it.bzQty > 0 || addOf(it) > 0 || !!(it.plan && it.plan.remove) || !!it.fresh;
   function viewItems() {
     if (!key) return viewKey();
     let list = Object.values(items);
-    if (filter === 'sale') list = list.filter(t => t.bzQty > 0);
+    if (filter === 'sale') list = list.filter(inList);
     if (filter === 'empty') list = list.filter(t => !t.bzQty);
-    const order = { sold: 0, shop: 1, under: 2 };
-    const ord = it => { const k = status(it).k; return k in order ? order[k] : 3; };
+    const order = { sold: 0, shop: 1, under: 2, cheap: 3 };
+    const ord = it => { const k = status(it).k; return k in order ? order[k] : 4; };
     list.sort((a, b) => ord(a) - ord(b) || (a.name || '').localeCompare(b.name || ''));
+    if (!list.length && Object.keys(items).length) return filter === 'empty' ? '<p>Nothing is sold out.</p>' : '<p>Your bazaar is empty right now. Press 📦 Fill all to refill from your inventory, or look under <b>Sold out</b>.</p>';
     if (!list.length) return '<p>No items here – press ⟳ to load your bazaar, or add items under ➕ Add from inventory.</p>';
     const simple = cfg.view !== 'advanced';
     if (simple && mobileLayout()) return `<div class="cards">${list.map(viewItemCard).join('')}</div>`;
@@ -1505,7 +1520,7 @@
       case 'neverdel': cfg.neverSell.splice(+el.dataset.i, 1); save('cfg', cfg); savedTick(); return render();
       case 'track': case 'trackall': {
         const list = a === 'track' ? [invAll[id]] : invVisible().filter(i => !isNever(i.name) && !items[i.id]);
-        for (const i of list) items[i.id] = { id: i.id, name: i.name, type: i.type, bzQty: 0, bzPrice: 0, inv: i.amount, floor: null, custom: null, plan: {} };
+        for (const i of list) items[i.id] = { id: i.id, name: i.name, type: i.type, bzQty: 0, bzPrice: 0, inv: i.amount, floor: null, custom: null, plan: {}, fresh: true };
         persist(); render();
         if (list.length) toast(`${list.length} item${list.length > 1 ? 's' : ''} added to your bazaar list.`);
         guard(async () => { await fetchInvValues(list.map(i => i.id)); let n = 0; for (const i of list) { n++; setStatus(`Prices ${n}/${list.length} …`); await fetchPrice(i.id); } setStatus(''); });

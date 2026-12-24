@@ -11,11 +11,18 @@ A Tampermonkey userscript that gives you a full overview of your bazaar, suggest
 ## Getting started
 1. Create a Torn API key with level **Limited** (Settings → API Keys). Limited is needed to read your own bazaar.
 2. Click the 🏪 button in Torn's bottom bar (next to Notes) → 🔑 → paste the key and press *Save key*. The Terms of Service table below is shown in the same place.
-3. Your bazaar loads into **🏪 Bazaar list**. Everything you have ever had in your bazaar stays in the list – also when it is sold out (0). Add new items under **➕ Add from inventory** (Scan now, filter by category, sort by name / amount / value).
+3. Your bazaar loads into **🏪 Bazaar list**. The list shows what is in your bazaar **now**. Sold-out items are remembered under **Sold out**, so 📦 Fill all can refill them. Add new items under **➕ Add from inventory** (Scan now, filter by category, sort by name / amount / value).
 
 ## Simple and Advanced
 - **Simple** (default): only the main numbers – In bazaar, Inv, Price, New price (with the suggestion as a blue ⇐ button), Add from inv and Status. On a phone the status is a coloured dot.
 - **Advanced**: also Lowest Item Market, Lowest / Avg bazaar, Market and Suggested.
+
+## New in 0.4.5
+- The list shows what is in your bazaar now; **Sold out** and **All** are one click away.
+- ▶ Apply (N) counts only changes that reach Torn.
+- **Too cheap · +$X** when your own strategy would ask at least 1 % more. The red number on the button counts only items in your bazaar that need a look.
+- Clear warning when your bazaar is closed, and price status is shown also while it is closed.
+- Faster refresh: no price check for sold-out items you do not own. If Torn or weav3r does not answer, the last good numbers are kept.
 
 ## Buttons
 | Button | What it does |
@@ -56,7 +63,7 @@ Outside the bazaar pages (or while traveling) the buttons only prepare changes. 
 
 Like the script? Send a Xanax to [Toppzy [4422625]](https://www.torn.com/profiles.php?XID=4422625).
 
-**Closed bazaar:** Torn's API shows no items while your bazaar is closed. The script then keeps the last known amounts and shows «Bazaar closed». Open Bazaar → Manage and the amounts and prices are read straight from Torn's page.
+**Closed bazaar:** Torn's API shows no items while your bazaar is closed. The script then keeps the last known amounts and shows a red «Your bazaar is closed» bar with **Open bazaar**. Open Bazaar → Manage and the amounts and prices are read straight from Torn's page.
 
 **Torn's rules:** one click = one action. The script never saves, adds or opens anything by itself.
 
