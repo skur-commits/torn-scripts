@@ -82,6 +82,9 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
+- **0.2.2:** The Xanax step follows your energy.
+  - Xanax is counted from the energy you have, not from how many you took. If you train while stacking, the step stays open until the stack is full again. Press **✓** to jump with less.
+  - All steps are locked while you are flying.
 - **0.2.1:** Fixes from a real log.
   - A refill used outside Jumpy is seen on Torn's own refill counter, so the refill step moves on by itself (up to about a minute later).
   - New button **No refill – finish the jump** on the refill step.
