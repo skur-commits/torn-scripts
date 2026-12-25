@@ -82,6 +82,11 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
+- **0.2.1:** Fixes from a real log.
+  - A refill used outside Jumpy is seen on Torn's own refill counter, so the refill step moves on by itself (up to about a minute later).
+  - New button **No refill – finish the jump** on the refill step.
+  - Energy and happy after Xanax are read from Torn's answer (happy was 75 too low until the next read).
+  - The log holds a whole jump (300 lines) and no longer fills up with repeated numbers and page loads.
 - **0.2.0:** The jump now runs on **counted presses**. Jumpy reads your energy and happy once, right before the first candy / eDVD / console, fixes the plan (candy, console, energy to train) and then only counts presses that Torn confirmed. Old numbers from Torn's API or the sidebar can no longer move the button to a wrong step, lock it or change the console amount.
   - ⟳ = *read again*: counts what you did outside Jumpy (works 1 minute after your last press, because Torn's API is delayed).
   - If Torn does not answer, the press is not counted and Jumpy tells you; the buttons never hang (15 s limit).
