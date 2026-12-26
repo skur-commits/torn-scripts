@@ -130,3 +130,14 @@ How it counts: Torn's own answers give each card a fixed ID (1–52), so no card
 
 Safety: reads only Torn's answers on the High-Low page. It never clicks, never bets and never cashes in – you decide every guess. No API key needed.
 
+
+
+# Execute helper – opponent life in %
+Install: [execute.user.js](https://raw.githubusercontent.com/skur-commits/torn-scripts/main/execute.user.js) (Tampermonkey or TornPDA). No API key.
+
+A small line on Torn's attack page shows your opponent's life in %. It turns yellow close to the limit and green with **EXECUTE NOW** when your Execute weapon works, and the weapon gets a green frame.
+- The % is read from your own Execute weapon. Without one it uses 15 % – change it with ⚙.
+- Execute does not work on NPCs, and the line says so.
+- If the script is not sure which side is the opponent, it shows nothing.
+- It only reads the page. It never clicks and sends nothing.
+- **0.1.0:** first test version.
