@@ -82,6 +82,13 @@ Install: [jumpy.user.js](https://raw.githubusercontent.com/skur-commits/torn-scr
 - **Job points** are read from the API (Limited key).
 - **0.1.6:** Expected gain for all four stats in your active gym (– = the gym can't train it); the plan is locked when you press Start; ✓ only marks the step you saw; happy is read from Torn's answer after each item; *Jump complete* shows the stat gain, what was used and the cost (market values) per stat. Gym and refill buttons open Torn's pages – you choose there.
 
+- **0.2.3:** Mixed candy and job points in any order.
+  - Candy first no longer skips the job points step. It stays open until Torn shows the points are used, or you press **✓**.
+  - Candy of any type eaten outside Jumpy is counted, also after the jump has started.
+  - «You're full up» from Torn ends the candy step by itself.
+  - The console amount is chosen again when candy and job points are in, from the happy you really have.
+  - *Jump complete* shows your own candy and candy eaten outside Jumpy separately (the last one without a price).
+  - Several Torn tabs share one log.
 - **0.2.2:** The Xanax step follows your energy.
   - Xanax is counted from the energy you have, not from how many you took. If you train while stacking, the step stays open until the stack is full again. Press **✓** to jump with less.
   - All steps are locked while you are flying.

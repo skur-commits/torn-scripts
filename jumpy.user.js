@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jumpy – Torn happy-jump helper
 // @namespace    jumpy.torn
-// @version      0.2.2
+// @version      0.2.3
 // @description  Jumpy guides you through a happy jump (Console, Candy or eDVD): plan, happy target before Ecstasy, quarter-hour tick warning, drug/booster cooldowns, next-jump countdown, items needed and the gain after. Item buttons use one item per click (the same request as Torn's own Okay button, like TornTools Quick items) – nothing happens by itself.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/*
@@ -19,7 +19,7 @@
   if (window.top !== window.self) return;
   // 0.1.21: only one Jumpy per page. If the app injects the script twice, the two copies draw over each other with different steps
   { const root = document.documentElement; if (root && root.dataset) { if (root.dataset.jumpyRun) return; root.dataset.jumpyRun = '1'; } }
-  const VERSION = '0.2.2';
+  const VERSION = '0.2.3';
 
   /* =====================================================================
    *  STORAGE
@@ -51,7 +51,7 @@
   const PH = { idle: 0, stacking: 1, active: 2, done: 3 };
   function mergeJ(a, b) {
     const m = Object.assign({}, a, b);
-    for (const k of ['used', 'loc']) { const x = Object.assign({}, a[k], b[k]); for (const i in x) x[i] = Math.max((a[k] || {})[i] || 0, (b[k] || {})[i] || 0); m[k] = x; }
+    for (const k of ['used', 'loc', 'clk']) { const x = Object.assign({}, a[k], b[k]); for (const i in x) x[i] = Math.max((a[k] || {})[i] || 0, (b[k] || {})[i] || 0); m[k] = x; }
     m.ok = Object.assign({}, a.ok, b.ok); for (const i in m.ok) m.ok[i] = !!((a.ok || {})[i] || (b.ok || {})[i]);
     m.eTop = Math.max(a.eTop || 0, b.eTop || 0);
     // 0.2.2: while you stack, energy can also go down (training) – then the newest copy counts, not the highest
@@ -64,7 +64,8 @@
   }
   // 0.2.0: small local log (last 300 lines – a whole jump is ~150) – every press, Torn's answer and what the API said. Never contains the key.
   let LOG = load('log', []); if (!Array.isArray(LOG)) LOG = [];
-  const lg = m => { const d = new Date(); LOG.push(d.toISOString().slice(5, 19).replace('T', ' ') + ' ' + m); if (LOG.length > 300) LOG = LOG.slice(-300); save('log', LOG); };
+  const lg = m => { const d = new Date(), s = load('log', []); if (Array.isArray(s)) LOG = s; LOG.push(d.toISOString().slice(5, 19).replace('T', ' ') + ' ' + m); if (LOG.length > 300) LOG = LOG.slice(-300); save('log', LOG); };
+  // 0.2.3: every line is added to the newest saved log, so several Torn tabs share one log
   // 0.2.1: page loads and API reads are logged only when they say something new – otherwise they push the real presses out of the log
   let lgSeen = load('lgseen', {}) || {};
   const lgNew = (kind, m) => { const v = (J && J.t0 || '') + m; if (lgSeen[kind] === v) return; lgSeen[kind] = v; save('lgseen', lgSeen); lg(m); };
@@ -169,7 +170,7 @@
         stats: { strength: val(u.strength), defense: val(u.defense), speed: val(u.speed), dexterity: val(u.dexterity) },
         ps: psOf(u), jpApi: jobPointsOf(u), points: val(u.points), state: (u.status && u.status.state) || '', gym: +u.active_gym || 0, coId: (u.job && u.job.company_id) || 0, coType: (u.job && u.job.company_type) || 0
       });
-      D.raw = { e: D.e, happy: D.happy, t: t0 };
+      D.raw = { e: D.e, happy: D.happy, t: t0, ht: t0 };
       if (counting()) { overlay(); if (Math.abs(D.raw.e - J.e) > 5) lgNew('api', `API E ${D.raw.e} (counted ${J.e}) · happy ${D.raw.happy} (counted ${J.h})`); }
       else {
         liveBars();
@@ -333,7 +334,7 @@
     J.ok.xan = true;
     const P = plan();
     J.lock = { t: P.t, conE: P.conE, target: P.target, stackE: P.stackE, totalE: P.totalE, nC: P.nC, nD: P.nD, fin: P.fin, refill: P.refill, jp: P.jp, stat: P.stat, emax: D ? D.emax : 150 };
-    J.e = E(); J.h = D ? D.happy : 0; J.phase = 'active';
+    J.e = E(); J.h = D ? D.happy : 0; J.phase = 'active'; J.lockT = Date.now();
     const ps = (D && D.ps) || {}; J.base = {}; for (const [k, id] of [['candy', 'candy'], ['boost', 'dvd'], ['ecs', 'ecs'], ['ref', 'ref']]) if (ps[k] != null) J.base[k] = ps[k] - ((J.used[id]) || (J.ok[id] ? 1 : 0));
     J.basePts = D ? D.points : null;
     lg(`LOCK ${P.t}: E ${J.e} happy ${J.h} · candy ${P.nC} eDVD ${P.nD} console ${Math.round(P.conE / 5)} · train ${P.stackE - P.conE}E${P.refill ? ' + refill' : ''} · target ${P.target}`);
@@ -395,13 +396,36 @@
     lg('JUMP DONE');
     J.phase = 'done'; J.end = { stats: endStats(), t: Date.now(), settled: false }; const d = k => (J.end.stats[k] || 0) - ((J.start.stats || {})[k] || 0); const top = Object.keys(STATS).sort((a, b) => d(b) - d(a))[0]; if (d(top) > 0) { cfg.lastStat = top; saveCfg(); } ui.min = false; saveUi(); [3000, 15000, 45000, 60000, 90000, 121000].forEach(t => setTimeout(() => refresh(false), t));
   }
+  // 0.2.3: job points count as used when Torn shows too few left for one more special – also when used on Torn's own job page
+  function perkSeen() {
+    if (!D || D.jpApi == null || !(J.jp > 0) || (J.ok && J.ok.perk) || !jobPlan().used.length) return;
+    const min = Math.min(...specials().filter(x => cfg.spec === 'auto' || x.n === cfg.spec).map(x => x.c));
+    if (D.jpApi < J.jp && D.jpApi < min) { J.ok = J.ok || {}; J.ok.perk = true; lg(`job points seen used on Torn (${D.jpApi} left)`); }
+  }
+  // 0.2.3: candy eaten outside Jumpy after the jump started. Torn's counter only goes up, so a higher number is never an old number.
+  // Happy is only raised, and only by an API read made over a minute after your last press with the same energy.
+  function outside() {
+    const L = J.lock, b = J.base || {}, ps = D.ps || {}, raw = D.raw;
+    if (J.ok.ecs || using) return;
+    if (L.t !== 'edvd' && !J.ok.candy && b.candy != null && ps.candy != null) J.used.candy = Math.max(used('candy'), Math.min(L.nC, ps.candy - b.candy));
+    if (raw && raw.ht && raw.ht - Math.max(J.pressT || 0, J.lockT || 0) > LAG && raw.e === J.e && raw.happy > J.h) { lg(`happy ${raw.happy} on Torn (counted ${J.h})`); J.h = raw.happy; }
+  }
+  // 0.2.3: candy and job points are in, no console yet: choose the console amount again from the happy you really have
+  function replan() {
+    const L = J.lock; if (L.t !== 'console' || J.ok.ecs || J.ok.con || used('con') || L.re === J.h) return;
+    const P = plan(); if (P.steps.some(x => ['perk', 'candy', 'fdvd'].includes(x.id) && !stepDone(x))) return;
+    const hpE = hasGamer() ? 40 : 20, o = bestConE(L.stackE, L.totalE, J.h, hpE), was = L.conE;
+    if (o) { L.conE = o.conE; L.stat = o.stat; }
+    L.target = Math.min(Math.floor(HMAX / 2), J.h + L.conE * hpE); L.re = J.h;
+    if (L.conE !== was) lg(`console ${Math.round(was / 5)} → ${Math.round(L.conE / 5)} (happy ${J.h})`);
+  }
   function track(force) {
     if (!D || J.phase === 'idle' || J.phase === 'done') return;
     if (J.phase === 'active' && !J.lock) goActive();           // a jump started in an older version
     if (counting()) {
       if (force) catchUp();
       if (J.trained || J.ok.gym || J.ok.ref) J.ok.ecs = true;
-      followGym(); overlay();
+      perkSeen(); outside(); followGym(); replan(); overlay();
       if (J.ok.ecs) for (const x of plan().steps) { if (x.id === 'ecs') break; J.ok[x.id] = true; }
       finish(plan()); return saveJ();
     }
@@ -426,7 +450,8 @@
       J.used.candy = Math.min(st.of, Math.max(J.loc.candy || 0, d('candy') != null ? d('candy') : c));
       if (cfg.fin) J.used.fdvd = Math.max(J.loc.fdvd || 0, c > st.of ? Math.round((dB - st.of * 1800 * f) / (21600 * f)) : 0);
     }
-    if (J.used.candy || J.used.dvd) { J.ok.xan = true; J.ok.perk = true; goActive(); }
+    perkSeen();
+    if (J.used.candy || J.used.dvd) { J.ok.xan = true; goActive(); }   // 0.2.3: candy first does not mean the job points are used
     // Ecstasy (0.1.10): a NEW drug cooldown after the Xanax step AND happy about doubled. Happy alone is not enough –
     // candy + console can triple it between two reads (that wrongly closed the console step on 28.11).
     if (!J.ok.ecs && J.ok.xan && J.drugFree && D.drug > 0 && J.preEcs && D.happy >= J.preEcs * 1.6) { J.ok.ecs = true; J.ecsHappy = D.happy; }
@@ -441,7 +466,10 @@
     const P = plan(), u = [], L = J.loc || {}, U = J.used || {}, s0 = J.start || {};
     const xan = Math.max(U.xan || 0, Math.floor((J.eTop || s0.e || 0) / 250));   // 0.1.10: every Xanax in the stack (also those taken before Start)
     if (xan) u.push({ label: 'Xanax', n: xan, item: 'Xanax' });
-    if (U.candy) u.push({ label: CN(), n: U.candy, item: CN() });
+    // 0.2.3: only candy eaten with Jumpy's button is surely your candy type; the rest is shown without a price
+    const own = (J.clk || {}).candy || 0, all = Math.max(U.candy || 0, own, J.candyTot || 0);
+    if (own) u.push({ label: CN(), n: own, item: CN() });
+    if (all > own) u.push({ label: 'candy eaten outside Jumpy', n: all - own, item: '', np: true });
     const dv = (U.dvd || 0) + (U.fdvd || 0); if (dv) u.push({ label: 'Erotic DVD', n: dv, item: 'Erotic DVD' });
     const con = conUsed(); if (con) u.push({ label: `console Hardcore (${fmt(con * 5)}E)`, n: con, item: '' });
     if (J.ok && J.ok.ecs) u.push({ label: 'Ecstasy', n: 1, item: 'Ecstasy' });
@@ -478,6 +506,7 @@
       // 0.1.17: the API can lag the last gym session – keep the result marked "updating" until two reads agree after 50 s (or 2 min passed)
       const now = endStats(), same = JSON.stringify(J.end.stats) === JSON.stringify(now);
       J.end.stats = now;
+      if (J.jump !== 'edvd' && D.ps && D.ps.candy != null && J.start && J.start.ps && J.start.ps.candy != null) J.candyTot = Math.max(J.candyTot || 0, D.ps.candy - J.start.ps.candy);
       if (!J.end.settled && ((same && Date.now() - J.end.t >= 50000) || Date.now() - J.end.t >= 115000)) J.end.settled = true;
       saveJ();
     }
@@ -600,9 +629,13 @@
     catch (e) { using = false; unsure(st.id, txt); return say(`Torn did not answer as expected${txt ? ': ' + txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) : ''}. It was not counted – wait a minute and press ⟳ to check.`, true); }
     using = false; J.pend = null;
     const text = String(r.text || r.msg || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!r.success) { lg(`${st.id} NO: ${text.slice(0, 90)}`); if (counting()) J.no = { id: st.id, m: text.slice(0, 140) }; saveJ(); render(); return say(text || 'Torn said no.', true); }
+    if (!r.success) { lg(`${st.id} NO: ${text.slice(0, 90)}`); 
+      // 0.2.3: «You're full up» = no more room for candy, so this step is over
+      if (counting() && ['candy', 'dvd', 'fdvd'].includes(st.id) && /full up/i.test(text) && (st.id === 'fdvd' || used(st.id))) { J.ok = J.ok || {}; J.ok[st.id] = true; J.no = null; track(); render(); return say('Torn says you are full up – going on to the next step.'); }
+      if (counting()) J.no = { id: st.id, m: text.slice(0, 140) }; saveJ(); render(); return say(text || 'Torn said no.', true); }
     J.loc = J.loc || {}; J.used = J.used || {}; J.ok = J.ok || {};
     J.used[st.id] = J.loc[st.id] = Math.max(J.used[st.id] || 0, J.loc[st.id] || 0) + 1;
+    J.clk = J.clk || {}; J.clk[st.id] = (J.clk[st.id] || 0) + 1;      // 0.2.3: your own presses, for the summary
     J.pressT = Date.now();
     if (D && D.inv) D.inv[st.item] = Math.max(0, (D.inv[st.item] || 0) - (st.id === 'con' ? 0 : 1));
     if (st.id !== 'xan') { J.ok.xan = true; if (J.phase === 'stacking') goActive(); }
@@ -707,7 +740,7 @@
     if (fail) { say(`Job points: ${fail}. You can use them on Torn's job page (→ Job tab).`, true); return render(); }
     J.ok = J.ok || {}; if (J.phase === 'stacking') goActive(); J.ok.perk = true; J.ok.xan = true;
     J.h = D.happy = Math.min(HMAX, D.happy + plan().jp.h); J.pressT = Date.now(); lg(`job points ok · happy ${J.h} (calculated)`);
-    saveJ(); say(msgs.join(' · ') || 'Job points used.');
+    if (counting()) replan(); saveJ(); say(msgs.join(' · ') || 'Job points used.');
     render();
   }
   let armId = '', armT = 0, pressUntil = 0, stepLockUntil = 0, shownId = '', flashT = 0;
@@ -905,10 +938,10 @@
       const total = gained.reduce((t, k) => t + s1[k] - s0[k], 0);
       h += `<div class="sum" role="status"><h3>✓ Jump complete</h3><div class="big">${total > 0 ? '+' + fmt(total) : '…'} ${gained.length === 1 ? STATS[gained[0]] : 'stats'}${J.end && J.end.settled === false ? ' <span style="font-size:12px;color:#f1c232">⏳ updating…</span>' : ''}</div>${J.end && J.end.settled === false ? '<div class="hint" style="color:#f1c232">Torn\'s API can lag the last gym session – the numbers may still rise. Final in about a minute.</div>' : ''}
         <dl>${gained.map(k => `<dt>${STATS[k]}</dt><dd>${fmt(s0[k])} → ${fmt(s1[k])} (+${fmt(s1[k] - s0[k])})</dd>`).join('')}
-        ${(() => { const u = usage(), pr = J.prices || {}; let cost = 0, known = true;
-          for (const x of u) { const p = x.item === 'points' ? pr.points : pr[x.item]; if (p) cost += p * x.n * (x.item === 'points' ? 1 : 1); else if (x.item) known = false; }
+        ${(() => { const u = usage(), pr = J.prices || {}; let cost = 0, known = true, np = false;
+          for (const x of u) { const p = x.item === 'points' ? pr.points : pr[x.item]; if (p) cost += p * x.n * (x.item === 'points' ? 1 : 1); else if (x.item) known = false; if (x.np) np = true; }
           return `<dt>Used</dt><dd>${u.map(x => `${fmt(x.n)} ${esc(x.label)}`).join(' · ') || '–'}</dd>
-          <dt>Cost</dt><dd>${cost ? `≈ $${fmt(cost)}${total > 0 ? ` · $${fmt(cost / total)} per stat` : ''}${known ? '' : ' (some prices missing)'}` : (J.prices ? '–' : 'reading prices …')}</dd>`; })()}
+          <dt>Cost</dt><dd>${cost ? `≈ $${fmt(cost)}${total > 0 ? ` · $${fmt(cost / total)} per stat` : ''}${known ? '' : ' (some prices missing)'}${np ? ' + the candy eaten outside Jumpy' : ''}` : (J.prices ? '–' : 'reading prices …')}</dd>`; })()}
         <dt>Next jump</dt><dd>Xanax ${W.s ? `in ${hm(W.s)}` : 'ready'} · ${cfg.jump === 'edvd' ? 'eDVD' : 'candy'} ${cdNow('booster') ? `in ${hm(cdNow('booster'))}` : 'ready'}</dd></dl>
         <button class="act go" data-a="close" style="margin-top:7px">✓ Close – back to waiting</button></div>`;
     }
@@ -983,7 +1016,7 @@
         ${cfg.co !== 'none' ? `★ ${sel('stars', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], cfg.stars)}` : ''}</label>
       <label><input type="checkbox" data-c="coAuto" ${cfg.coAuto ? 'checked' : ''}> Read job and stars from the API${D && D.jobName ? ` <span class="hint">(${esc(D.jobName)})</span>` : ''}</label>
       <div><b>What this gives your jumps</b><ul>${j.sp.map(x => cfg.stars >= x.s ? `<li>${x.n}: +${fmt(x.h)} happy per ${x.c} JP</li>` : `<li class="hint">${x.n} needs ${x.s}★</li>`).join('')}${j.pv.map(x => cfg.stars >= x.s ? `<li>${x.t}</li>` : `<li class="hint">${x.t.split(':')[0]} needs ${x.s}★</li>`).join('')}${!j.sp.length && !j.pv.length ? '<li class="hint">Nothing that helps a happy jump.</li>' : ''}</ul></div>
-      <details class="adv"><summary>Log (for error reports)</summary><button data-a="copylog">📋 Copy log</button> <span class="hint">the last 300 presses and answers – stays in your browser, never contains your key</span><textarea id="jpy-log" readonly rows="6" style="width:100%;margin-top:5px;background:#111;color:#bbb;border:1px solid #444;font:11px monospace">${esc(LOG.slice(-120).join('\n'))}</textarea></details>
+      <details class="adv"><summary>Log (for error reports)</summary><button data-a="copylog">📋 Copy log</button> <span class="hint">the last 300 presses and answers – stays in your browser, never contains your key</span><textarea id="jpy-log" readonly rows="6" style="width:100%;margin-top:5px;background:#111;color:#bbb;border:1px solid #444;font:11px monospace">${esc((load('log', []) || []).slice(-300).join('\n'))}</textarea></details>
       <details class="adv"><summary>Advanced</summary>
         <label>Faction Voracity ${sel('vor', [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50], cfg.vor)} % <span class="hint">candy happy</span></label>
         <label><input type="checkbox" data-c="wdd" ${cfg.wdd ? 'checked' : ''}> World Diabetes Day (candy ×3)</label>
@@ -1017,7 +1050,7 @@
       case 'min': ui.min = !ui.min; saveUi(); return render();
       case 'expand': ui.min = false; saveUi(); return render();
       case 'ref': return readAgain();
-      case 'copylog': { const t = `Jumpy ${VERSION}${IS_PDA ? ' PDA' : ''}\n` + LOG.join('\n'); const ta = document.getElementById('jpy-log'); if (ta) { ta.value = t; ta.focus(); ta.select(); } try { if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Log copied.'), () => {}); } catch (e) { } return; }
+      case 'copylog': { LOG = load('log', []) || []; const t = `Jumpy ${VERSION}${IS_PDA ? ' PDA' : ''}\n` + LOG.join('\n'); const ta = document.getElementById('jpy-log'); if (ta) { ta.value = t; ta.focus(); ta.select(); } try { if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Log copied.'), () => {}); } catch (e) { } return; }
       case 'tos': tosOpen = !tosOpen; return render();
       case 'savekey': { const v = (document.getElementById('jpy-key').value || '').trim(); if (!/^[A-Za-z0-9]{16}$/.test(v)) return say('A Torn API key is 16 letters and numbers.', true); key = v; save('key', v); say('Key saved – reading your data …'); render(); return refresh(true); }
       case 'delkey': if (!confirm('Remove the API key from Jumpy?')) return; key = ''; save('key', ''); D = null; save('data', null); return render();
