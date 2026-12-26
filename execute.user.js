@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Execute helper – opponent life in %
 // @namespace    executehelper.torn
-// @version      0.1.0
+// @version      0.1.1
 // @description  Shows your opponent's life in % on the attack page and lights up when your Execute weapon works. Reads the page only – never clicks, never sends anything, needs no API key.
 // @author       Toppzy [4422625]
 // @match        https://www.torn.com/page.php*
@@ -24,7 +24,7 @@
   const hasGM = typeof GM_getValue === 'function';
   const load = (k, d) => { try { const v = hasGM ? GM_getValue(k) : localStorage.getItem('exh_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
   const save = (k, v) => { try { hasGM ? GM_setValue(k, JSON.stringify(v)) : localStorage.setItem('exh_' + k, JSON.stringify(v)); } catch (e) { } };
-  const cfg = Object.assign({ pct: 15, pos: 'top' }, load('cfg', {}));
+  const cfg = Object.assign({ pct: 15 }, load('cfg', {}));
 
   const NPC = { 4: 'Duke', 10: 'Scrooge', 15: 'Leslie', 17: 'Easter Bunny', 19: 'Jimmy', 20: 'Fernando', 21: 'Tiny' };
   const npc = NPC[new URLSearchParams(location.search).get('user2ID')] || '';
@@ -42,8 +42,8 @@
   const sides = () => [...document.querySelectorAll('[class*="player___"]')];
   // The opponent must be recognised for sure. Otherwise nothing is shown – your own life must never be mistaken for his.
   function opponent() {
-    const rose = lifeIn(document.querySelector('[class*="headerWrapper"][class*="rose"]')); if (rose) return rose;
-    const s = sides(); if (s.length === 2 && s.some(x => x.querySelector(MINE))) return lifeIn(s.find(x => !x.querySelector(MINE)));
+    const h = document.querySelector('[class*="headerWrapper"][class*="rose"]'), a = lifeIn(h); if (a) return Object.assign(a, { box: h.closest('[class*="player___"]') || h.parentElement });
+    const s = sides(); if (s.length === 2 && s.some(x => x.querySelector(MINE))) { const box = s.find(x => !x.querySelector(MINE)), v = lifeIn(box); return v && Object.assign(v, { box }); }
     return null;
   }
   // your own Execute weapon and its %, read from the bonus icon
@@ -61,46 +61,54 @@
   // ---- display ----
   const css = document.createElement('style');
   css.textContent = `
-  #exh{position:fixed;left:50%;transform:translateX(-50%);z-index:999990;display:flex;align-items:center;gap:10px;padding:5px 12px;border-radius:7px;border:2px solid #555;background:#1b1b1bee;color:#eee;font:14px/1.25 Arial,sans-serif;white-space:nowrap;box-shadow:0 3px 12px #000a;pointer-events:none}
-  #exh.top{top:4px}#exh.bottom{bottom:52px}
-  #exh b{font-size:21px;min-width:52px;text-align:right}#exh small{color:#bbb;font-size:12px}
-  #exh button{pointer-events:auto;background:none;border:0;color:#aaa;font-size:16px;padding:6px;cursor:pointer}
+  /* a line without height inside the opponent's box: nothing in Torn's page moves, so no button jumps under your finger */
+  #exh-at{position:relative;height:0;width:100%;z-index:6;pointer-events:none}
+  #exh{position:absolute;left:5px;top:6px;box-sizing:border-box;padding:5px 26px 6px 9px;border-radius:6px;border:2px solid #555;background:#1b1b1be6;color:#eee;font:12px/1.3 Arial,sans-serif;pointer-events:none}
+  #exh b{display:block;font-size:22px;line-height:1.1}#exh small{color:#ccc;font-size:12px}
+  #exh button{position:absolute;right:0;top:0;pointer-events:auto;background:none;border:0;color:#999;font-size:14px;padding:5px;line-height:1;cursor:pointer}
   #exh.near{border-color:#f1c232}#exh.near b{color:#f1c232}
-  #exh.go{border-color:#8fd460;background:#274e13}#exh.go b,#exh.go small{color:#fff}
+  #exh.go{border-color:#8fd460;background:#274e13f2}#exh.go b,#exh.go small{color:#fff}
   .exh-go{outline:3px solid #8fd460 !important;outline-offset:-3px}
-  #exh-set{position:fixed;left:50%;transform:translateX(-50%);z-index:999991;background:#1b1b1b;color:#eee;border:2px solid #f1c232;border-radius:8px;padding:12px;font:14px Arial,sans-serif;display:grid;gap:9px;width:270px;max-width:calc(100vw - 20px);box-sizing:border-box}
-  #exh-set.top{top:52px}#exh-set.bottom{bottom:102px}
-  #exh-set input,#exh-set select,#exh-set button{font-size:16px;background:#2a2a2a;color:#eee;border:1px solid #666;border-radius:4px;padding:5px}#exh-set label{display:flex;justify-content:space-between;align-items:center;gap:8px}#exh-set input{width:70px}`;
+  #exh-set{position:fixed;left:50%;top:80px;transform:translateX(-50%);z-index:999991;background:#1b1b1b;color:#eee;border:2px solid #f1c232;border-radius:8px;padding:12px;font:14px Arial,sans-serif;display:grid;gap:9px;width:270px;max-width:calc(100vw - 20px);box-sizing:border-box}
+  #exh-set input,#exh-set button{font-size:16px;background:#2a2a2a;color:#eee;border:1px solid #666;border-radius:4px;padding:5px}#exh-set label{display:flex;justify-content:space-between;align-items:center;gap:8px}#exh-set input{width:70px}`;
   document.head.appendChild(css);
-  const bar = document.createElement('div'); bar.id = 'exh'; bar.hidden = true;
-  bar.innerHTML = '<b></b><small></small><button type="button" aria-label="Execute helper settings">⚙</button>'; document.body.appendChild(bar);
+  const at = document.createElement('div'); at.id = 'exh-at';
+  const bar = document.createElement('div'); bar.id = 'exh'; at.appendChild(bar);
+  bar.innerHTML = '<b></b><small></small><button type="button" aria-label="Execute helper settings">⚙</button>';
   const [big, sub, gear] = bar.children;
 
   gear.onclick = () => {
     const old = document.getElementById('exh-set'); if (old) return old.remove();
-    const s = document.createElement('div'); s.id = 'exh-set'; s.className = cfg.pos;
-    s.innerHTML = `<label>Execute works below (%) <input type="number" min="1" max="60" step="1" value="${cfg.pct}"></label><label>Place <select><option value="top">Top</option><option value="bottom">Bottom</option></select></label><small style="color:#aaa">When your weapon shows its Execute bonus, that number is used instead.</small><button type="button">Close</button>`;
-    const n = s.querySelector('input'), p = s.querySelector('select'); p.value = cfg.pos;
+    const s = document.createElement('div'); s.id = 'exh-set';
+    s.innerHTML = `<label>Execute works below (%) <input type="number" min="1" max="60" step="1" value="${cfg.pct}"></label><small style="color:#aaa">When your weapon shows its Execute bonus, that number is used instead.</small><button type="button">Close</button>`;
+    const n = s.querySelector('input');
     n.onchange = () => { const v = Math.min(60, Math.max(1, +n.value || 15)); n.value = v; cfg.pct = v; save('cfg', cfg); tick(); };
-    p.onchange = () => { cfg.pos = p.value; s.className = cfg.pos; save('cfg', cfg); tick(); };
     s.querySelector('button').onclick = () => s.remove(); document.body.appendChild(s);
   };
 
+  // put the line at the top of the opponent's picture, left of his weapons (Torn may redraw the box, so check every time)
+  function place(box) {
+    const area = box.querySelector(':scope > [class*="playerArea"]');
+    if (at.parentElement !== box) box.insertBefore(at, area || null);
+    const b = box.getBoundingClientRect(), w = box.querySelector('[id^="weapon_"]'), r = w && w.getBoundingClientRect();
+    const room = Math.max(96, Math.floor((r && r.width && r.left - b.left > 90 ? r.left - b.left : b.width) - 10)) + 'px';
+    if (bar.style.maxWidth !== room) { bar.style.maxWidth = room; bar.style.width = 'max-content'; }
+  }
   let last = '';
   function tick() {
     const o = opponent(), w = weapon();
-    if (!o) { if (last) { last = ''; bar.hidden = true; } mark(null); return; }
+    if (!o || o.now <= 0) { last = ''; at.remove(); mark(null); return; }        // gone when he is down, so it never covers Leave / Mug / Hospitalize
+    place(o.box);
     const pct = w ? w.pct : cfg.pct, p = o.now / o.max * 100, limit = o.max * pct / 100;
     const go = o.now > 0 && o.now < limit && !npc;                 // «below» – exactly on the limit does not count
     const near = !go && !npc && o.now > 0 && p < pct + 10;
     // never round 15.04 % down to «15 %» next to the limit: one decimal there
-    const shown = (Math.abs(p - pct) < 3 ? Math.ceil(p * 10 - 1e-6) / 10 : Math.ceil(p - 1e-6)) + '%';
-    const text = o.now <= 0 ? 'Down' : npc ? `${npc} (NPC) – no Execute` : go ? `EXECUTE NOW · ${fmt(o.now)} left` : `${fmt(o.now)} left · Execute below ${fmt(limit)} (${pct}%)`;
-    const key = [shown, text, go, near, cfg.pos].join();
-    if (key !== last) { last = key; big.textContent = o.now <= 0 ? '0%' : shown; sub.textContent = text; bar.className = `${cfg.pos}${go ? ' go' : near ? ' near' : ''}`; bar.hidden = false; }
+    const shown = (Math.abs(p - pct) < 3 ? Math.ceil(p * 10 - 1e-3) / 10 : Math.round(p)) + '%';
+    const text = npc ? `${npc} (NPC) – no Execute` : go ? `EXECUTE NOW · ${fmt(o.now)} left` : `${fmt(o.now)} left · Execute below ${fmt(limit)} (${pct}%)`;
+    const key = [shown, text, go, near].join();
+    if (key !== last) { last = key; big.textContent = shown; sub.textContent = text; bar.className = go ? 'go' : near ? 'near' : ''; }
     mark(go ? (w ? w.el : null) : null);
   }
   function mark(el) { document.querySelectorAll('.exh-go').forEach(x => { if (x !== el) x.classList.remove('exh-go'); }); if (el && !el.classList.contains('exh-go')) el.classList.add('exh-go'); }
-  css.textContent += '#exh[hidden]{display:none}';
   tick(); setInterval(tick, 200);
 })();

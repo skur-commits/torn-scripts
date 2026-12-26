@@ -135,9 +135,10 @@ Safety: reads only Torn's answers on the High-Low page. It never clicks, never b
 # Execute helper – opponent life in %
 Install: [execute.user.js](https://raw.githubusercontent.com/skur-commits/torn-scripts/main/execute.user.js) (Tampermonkey or TornPDA). No API key.
 
-A small line on Torn's attack page shows your opponent's life in %. It turns yellow close to the limit and green with **EXECUTE NOW** when your Execute weapon works, and the weapon gets a green frame.
+A small box inside the opponent's area on Torn's attack page shows your opponent's life in %. It turns yellow close to the limit and green with **EXECUTE NOW** when your Execute weapon works, and the weapon gets a green frame.
 - The % is read from your own Execute weapon. Without one it uses 15 % – change it with ⚙.
 - Execute does not work on NPCs, and the line says so.
 - If the script is not sure which side is the opponent, it shows nothing.
 - It only reads the page. It never clicks and sends nothing.
+- **0.1.1:** the box sits in the opponent's area, left of the weapons, and is gone when he is down. Rounding fixed.
 - **0.1.0:** first test version.
